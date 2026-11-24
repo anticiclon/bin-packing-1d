@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use the datasets or the code in this repository, you must cite the paper below."
+title: "Code and datasets for: Dimensional Decomposition and Column Generation for Bin Dimensioning in E-Commerce Fulfillment Centers"
+authors:
+  - family-names: "González"
+    given-names: "Gabriel"
+  - family-names: "Nascimento"
+    given-names: "Mariá C. V."
+repository-code: "https://github.com/anticiclon/bin-packing-1d"
+license: [MIT, CC-BY-4.0]
+preferred-citation:
+  type: article
+  title: "Dimensional Decomposition and Column Generation for Bin Dimensioning in E-Commerce Fulfillment Centers"
+  authors:
+    - family-names: "González"
+      given-names: "Gabriel"
+    - family-names: "Nascimento"
+      given-names: "Mariá C. V."
+  journal: "arXiv preprint arXiv:2609.16272"
+  year: 2026
+  url: "https://arxiv.org/abs/2609.16272"
