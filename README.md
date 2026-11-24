@@ -1,16 +1,19 @@
-# Bin Dimensioning in E-Commerce Fulfillment Centers
+# Dimensional Decomposition and Column Generation for Bin Dimensioning in E-Commerce Fulfillment Centers
 
 Code and datasets for the paper:
 
-> **Bin Dimensioning in E-Commerce Fulfillment Centers**  
+> **Dimensional Decomposition and Column Generation for Bin Dimensioning in E-Commerce Fulfillment Centers**  
 > Gabriel González, Mariá C. V. Nascimento  
-> Instituto Tecnológico de Aeronáutica (ITA), Brazil
+> Instituto Tecnológico de Aeronáutica (ITA), Brazil  
+> arXiv: [2609.16272](https://arxiv.org/abs/2609.16272)
+
+> **Citation required:** any use of the datasets or the code in this repository requires citing the paper above (see [Citation](#citation)).
 
 ---
 
 ## Overview
 
-This repository contains the full implementation of the BFD + Column Generation + Restricted IP pipeline for optimising bin dimensions in e-commerce warehouses, together with the four anonymised Mercado Libre datasets used in the paper.
+This repository contains the full implementation of the BFD + Column Generation + Restricted IP pipeline for optimising bin dimensions in e-commerce warehouses, together with the four synthetic datasets used in the paper.
 
 The pipeline proceeds in four stages:
 
@@ -56,9 +59,12 @@ bin-packing-1d/
 │   ├── DS-1_skus.csv             # Dataset 1 (1,556 SKUs)
 │   ├── DS-2_skus.csv             # Dataset 2 (94,556 SKUs)
 │   ├── DS-3_skus.csv             # Dataset 3 (503,931 SKUs)
-│   └── DS-4_skus.csv             # Dataset 4 (1,520,442 SKUs)
+│   ├── DS-4_skus.csv             # Dataset 4 (1,520,442 SKUs)
+│   └── LICENSE                   # CC BY 4.0 (applies to the data)
 ├── final_data/                   # Preprocessed Parquet files (generated)
 ├── results/                      # Outputs (generated)
+├── CITATION.cff                  # Citation metadata
+├── LICENSE                       # MIT (applies to the code)
 └── README.md
 ```
 
@@ -66,7 +72,8 @@ bin-packing-1d/
 
 ## Datasets
 
-The four datasets are anonymised extracts from Mercado Libre's warehouse operations.
+The four datasets are synthetic instances generated from proprietary real-world data of an e-commerce company. The generation process preserves the main statistical characteristics relevant to the bin dimensioning problem (item dimensions, SKU demand levels, per-bin quantity limits, rotatability rates and overall instance scale) without disclosing sensitive operational information. SKU identifiers do not correspond to those of the original database.
+
 Each `DS-X_skus.csv` file contains one row per SKU with dimensions (length, width, height in cm) and demand.
 
 | Dataset | SKUs      |
@@ -75,6 +82,8 @@ Each `DS-X_skus.csv` file contains one row per SKU with dimensions (length, widt
 | DS-2    | 94,556    |
 | DS-3    | 503,931   |
 | DS-4    | 1,520,442 |
+
+Any use of the datasets requires citing the paper (see [Citation](#citation)).
 
 ---
 
@@ -205,6 +214,26 @@ All experiments in the paper were run on the [CeMEAI/ICMC-USP Euler cluster](htt
 
 ---
 
+## Citation
+
+If you use the datasets or the code in this repository, you must cite the following paper:
+
+> González, G., Nascimento, M. C. V. (2026). Dimensional Decomposition and Column Generation for Bin Dimensioning in E-Commerce Fulfillment Centers. arXiv:2609.16272. https://arxiv.org/abs/2609.16272
+
+```bibtex
+@article{gonzalez2026bin,
+  title   = {Dimensional Decomposition and Column Generation for Bin
+             Dimensioning in E-Commerce Fulfillment Centers},
+  author  = {Gonz{\'a}lez, Gabriel and Nascimento, Mari{\'a} C. V.},
+  year    = {2026},
+  journal = {arXiv preprint arXiv:2609.16272},
+  url     = {https://arxiv.org/abs/2609.16272}
+}
+```
+
+---
+
 ## Licence
 
-MIT
+- Code (`code/`): MIT. See [`LICENSE`](LICENSE).
+- Data (`data/`): [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [`data/LICENSE`](data/LICENSE). Any use of the datasets requires citing the paper above.
