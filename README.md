@@ -16,6 +16,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/combine.py` | merges the chunks and checks completeness | |
 | `scripts/check_variants.py` | real-scale cross-check of Algorithm 1 on a sample of item types | |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
+| `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
 
 ## Guarantees
 
@@ -58,4 +59,6 @@ within the walltime, relaunch its chunk with more cores and `--threads`.
 Output `results/<DS>/lambda_<DS>.csv`: one row per item type (`l, w, h, rot`, in 0.01 cm), cross-section
 (`W, H`) and `q`; `lam` is λ_s(q, W, H) in 0.01 cm, or −1 if it exceeds the largest bin length; `method`
 tells how it was obtained (`bounds`, `model`, `model:infeasible`, `model:empty`, `equivalent`,
-`LB>Lbar`, `monotone`, `no_orientation`).
+`LB>Lbar`, `monotone`, `no_orientation`). The suffix `+resolve` marks a case in which the solver reported a
+value above the occupied length of its own solution; the value was not accepted and the model was solved again
+for shorter lengths.

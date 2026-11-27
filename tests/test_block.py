@@ -124,3 +124,27 @@ def test_symmetries_and_scaling():
         c = rng.randint(2, 5)
         sc = lams(algorithm1((c * l, c * w, c * h, rot), qbar, [(c * W, c * H)], c * Lbar, solver="highs"))[(c * W, c * H)]
         assert sc == [x * c if x != INF else INF for x in ref]
+
+
+def test_untrusted_solver_value(monkeypatch):
+    """If the solver reports a value above the occupied length of its own solution (as can happen with
+    numerical tolerances), the value is not accepted: the model is solved again for shorter lengths."""
+    import bindim.block as blk
+    real = blk._solve
+    calls = {"n": 0}
+
+    def faulty(*args, **kw):
+        status, ell, chosen = real(*args, **kw)
+        calls["n"] += 1
+        if status == "optimal" and calls["n"] % 2 == 1:
+            ell += 1                                  # inflated value on every other call
+        return status, ell, chosen
+    monkeypatch.setattr(blk, "_solve", faulty)
+    rng = random.Random(8)
+    for _ in range(25):
+        it = rand_type(rng, 1, 4)
+        W, H, Lbar, qbar = rng.randint(1, 6), rng.randint(1, 6), rng.randint(3, 9), rng.randint(1, 4)
+        res = blk.algorithm1(it, qbar, [(W, H)], Lbar, solver="highs", use_bounds=False)
+        for q in range(1, qbar + 1):
+            assert res[(W, H)][q].lam == brute_lambda(*it, W, H, q, Lbar)
+    assert calls["n"] > 0

@@ -397,8 +397,23 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
                     r = BlockResult(UB, layered_packing(sec, lay, q), "bounds")
                 else:
                     mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim)
+                    best, resolves = None, 0
+                    while mr.status == "optimal":
+                        occ = max(u.x + u.dx for u in mr.items)
+                        if occ == mr.length:
+                            break
+                        if occ > mr.length or occ < LB:
+                            raise Inconsistency(f"q={q}, W={W}, H={H}: solver value {mr.length}, block of length {occ}, LB = {LB}")
+                        # The solver reported a value above the occupied length of its own solution, so its bound
+                        # is not trusted: the block is kept as an upper bound and the model is solved again for
+                        # shorter lengths, until it is infeasible (Proposition 4.2) or returns a tight solution.
+                        UB, best, resolves = occ, mr.items, resolves + 1
+                        mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim)
+                    tag = "model" + ("+resolve" if resolves else "")
                     if mr.status == "optimal":
-                        r = BlockResult(mr.length, mr.items, "model", nvars=mr.nvars)
+                        r = BlockResult(mr.length, mr.items, tag, nvars=mr.nvars)
+                    elif best is not None:
+                        r = BlockResult(UB, best, tag + ":" + mr.status, nvars=mr.nvars)
                     elif UB != INF:
                         r = BlockResult(UB, layered_packing(sec, lay, q), "model:" + mr.status, nvars=mr.nvars)
                     else:

@@ -1,0 +1,14 @@
+#!/bin/bash
+# Real-scale cross-check of Algorithm 1 on a sample of item types (from the repository root).
+# Usage: qsub -v DATASET=DS-3,SAMPLE=100,QMAX=0 euler/check_variants.pbs   (QMAX=0: no cap on q)
+#PBS -N check_variants
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=1:mem=16gb
+#PBS -l walltime=48:00:00
+#PBS -j oe
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+EXTRA=""
+if [ "${QMAX:-0}" -gt 0 ]; then EXTRA="--qmax $QMAX"; fi
+python3 scripts/check_variants.py --data data --dataset "$DATASET" --sample "$SAMPLE" --seed 1 $EXTRA
