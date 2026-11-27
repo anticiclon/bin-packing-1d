@@ -1,0 +1,126 @@
+"""Tests of the block problem (Sections 4.2-4.3) and Algorithm 1."""
+import itertools
+import random
+
+import numpy as np
+import pytest
+
+from bindim.block import INF, algorithm1, layered, lb_vol, section, sums
+from oracles import bigM_lambda, brute_lambda
+
+
+def rand_type(rng, lo, hi):
+    return (rng.randint(lo, hi), rng.randint(lo, hi), rng.randint(lo, hi), rng.random() < 0.6)
+
+
+def lams(res):
+    return {s: [r.lam for r in v[1:]] for s, v in res.items()}
+
+
+# ------------------------------------------------------------------------------- building blocks
+
+def test_sums_against_enumeration():
+    rng = random.Random(1)
+    for _ in range(300):
+        D = [rng.randint(1, 12) for _ in range(rng.randint(1, 3))]
+        M = rng.randint(0, 40)
+        k = rng.choice([None, 0, 1, 2, 3, 5])
+        kk = 40 if k is None else k
+        ref = {sum(c) for r in range(kk + 1) for c in itertools.combinations_with_replacement(D, r) if sum(c) <= M}
+        assert list(sums(D, M, k)) == sorted(ref)
+
+
+def test_grid_points_detect_overlap():
+    """Lemma 4.4: two boxes overlap iff they share a point whose coordinates are coordinates of their corners."""
+    rng = random.Random(2)
+    for _ in range(3000):
+        b = [(tuple(rng.randint(0, 6) for _ in range(3)), tuple(rng.randint(1, 4) for _ in range(3))) for _ in range(2)]
+        direct = all(b[0][0][a] < b[1][0][a] + b[1][1][a] and b[1][0][a] < b[0][0][a] + b[0][1][a] for a in range(3))
+        G = [sorted({b[0][0][a], b[1][0][a]}) for a in range(3)]
+        inside = lambda r, bx: all(bx[0][a] <= r[a] < bx[0][a] + bx[1][a] for a in range(3))
+        grid = any(inside(r, b[0]) and inside(r, b[1]) for r in itertools.product(*G))
+        assert direct == grid
+
+
+# ------------------------------------------------------------------------------- oracles
+
+def test_against_brute_force():
+    rng = random.Random(3)
+    for _ in range(60):
+        it = rand_type(rng, 1, 4)
+        W, H, Lbar, qbar = rng.randint(1, 6), rng.randint(1, 6), rng.randint(3, 9), rng.randint(1, 4)
+        res = algorithm1(it, qbar, [(W, H)], Lbar, solver="highs")
+        for q in range(1, qbar + 1):
+            assert res[(W, H)][q].lam == brute_lambda(*it, W, H, q, Lbar), (it, W, H, Lbar, q)
+
+
+def test_against_bigM_formulation():
+    rng = random.Random(4)
+    for _ in range(40):
+        it = rand_type(rng, 2, 9)
+        W, H, Lbar, qbar = rng.randint(3, 15), rng.randint(3, 15), rng.randint(10, 40), rng.randint(1, 5)
+        res = algorithm1(it, qbar, [(W, H)], Lbar, solver="gurobi")
+        for q in range(1, qbar + 1):
+            assert res[(W, H)][q].lam == bigM_lambda(*it, W, H, q, Lbar), (it, W, H, Lbar, q)
+
+
+def test_variants_and_solvers_agree():
+    """Same block lengths with and without bounds, meet-in-the-middle reduction and reuse of equivalent
+    cross-sections, and with Gurobi and HiGHS."""
+    rng = random.Random(5)
+    for _ in range(25):
+        it = rand_type(rng, 2, 9)
+        secs = list({(rng.randint(3, 16), rng.randint(3, 16)) for _ in range(3)})
+        Lbar, qbar = rng.randint(12, 30), rng.randint(1, 6)
+        ref = lams(algorithm1(it, qbar, secs, Lbar, solver="gurobi"))
+        assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs")) == ref
+        assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_bounds=False)) == ref
+        assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_mim=False)) == ref
+        assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_cache=False)) == ref
+
+
+# ------------------------------------------------------------------------------- properties
+
+def test_properties():
+    rng = random.Random(6)
+    for _ in range(40):
+        it = rand_type(rng, 2, 9)
+        secs = list({(rng.randint(3, 18), rng.randint(3, 18)) for _ in range(4)})
+        Lbar, qbar = rng.randint(12, 40), rng.randint(2, 7)
+        res = algorithm1(it, qbar, secs, Lbar, solver="highs")
+        L = lams(res)
+        for (W, H), lam in L.items():
+            sec = section(*it, W, H)
+            assert all(a <= b for a, b in zip(lam, lam[1:]))                                  # Prop. 4.1(b)
+            if sec is None:
+                assert all(x == INF for x in lam)
+                continue
+            q1 = min(d[0] for d in sec.O)
+            assert lam[0] == (q1 if q1 <= Lbar else INF)                                     # q = 1
+            g, lbv = layered(sec, qbar).g, lb_vol(sec, it[0] * it[1] * it[2], qbar, Lbar)
+            for q, x in enumerate(lam, start=1):
+                if x != INF:
+                    assert x in set(sums(sec.DX, x, q))                                       # Lemma 4.2
+                    assert lbv[q] <= x <= g[q]                                                # Prop. 4.3
+                else:
+                    assert g[q] > Lbar
+            for (W2, H2), lam2 in L.items():                                                  # Prop. 4.1(c)
+                if W2 >= W and H2 >= H:
+                    assert all(a <= b for a, b in zip(lam2, lam))
+
+
+def test_symmetries_and_scaling():
+    rng = random.Random(7)
+    for _ in range(25):
+        l, w, h, rot = rand_type(rng, 2, 8)
+        W, H, Lbar, qbar = rng.randint(3, 14), rng.randint(3, 14), rng.randint(10, 30), rng.randint(1, 5)
+        ref = lams(algorithm1((l, w, h, rot), qbar, [(W, H)], Lbar, solver="highs"))[(W, H)]
+        if rot:
+            for perm in itertools.permutations((l, w, h)):
+                assert lams(algorithm1((*perm, True), qbar, [(W, H)], Lbar, solver="highs"))[(W, H)] == ref
+            assert lams(algorithm1((l, w, h, True), qbar, [(H, W)], Lbar, solver="highs"))[(H, W)] == ref
+        else:
+            assert lams(algorithm1((w, l, h, False), qbar, [(W, H)], Lbar, solver="highs"))[(W, H)] == ref
+        c = rng.randint(2, 5)
+        sc = lams(algorithm1((c * l, c * w, c * h, rot), qbar, [(c * W, c * H)], c * Lbar, solver="highs"))[(c * W, c * H)]
+        assert sc == [x * c if x != INF else INF for x in ref]

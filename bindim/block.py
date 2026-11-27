@@ -1,0 +1,432 @@
+"""Block problem (Sections 4.2 and 4.3): exact block lengths lambda_s(q, W, H) and optimal blocks.
+
+Notation follows the paper: O' (orientations that fit in the cross-section), D^X, D^Y, D^Z, Sigma_k(D),
+W*, H*, c(theta), g(k), LB^vol(q), M^Y, M^Z, K, G, Lambda, bar X, LB, UB, bar L.
+Lengths are integers (0.01 cm); INF stands for any value greater than bar L.
+"""
+import dataclasses
+import math
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .data import PlacedItem, SKU, orientations
+from .validate import validate_block
+
+INF = math.inf
+TYPE_ID = "item"  # SKU identifier used for the items of a block (blocks depend only on the item type)
+
+
+class SolverIncomplete(RuntimeError):
+    """The solver stopped without proving optimality or infeasibility. Such a result is never accepted."""
+
+
+class Inconsistency(RuntimeError):
+    """A computed value contradicts a proven bound: indicates an error in the implementation."""
+
+
+# --------------------------------------------------------------------------------------------- Sigma sets
+
+def sums(D, M, k=None) -> np.ndarray:
+    """Sigma_k(D) intersected with [0, M], sorted (Sigma_infinity if k is None). D: positive integers."""
+    M = int(M)
+    if M < 0:
+        return np.zeros(0, np.int64)
+    dims = sorted({int(d) for d in D if 0 < int(d) <= M})
+    r, mask = 1, (1 << (M + 1)) - 1
+    if k is None:
+        for d in dims:                       # closure under adding multiples of d (shifts d, 2d, 4d, ...)
+            s = d
+            while s <= M:
+                r |= (r << s) & mask
+                s <<= 1
+    else:
+        for _ in range(int(k)):              # after j rounds: sums of at most j elements
+            new = r
+            for d in dims:
+                new |= (r << d) & mask
+            if new == r:
+                break
+            r = new
+    bits = np.unpackbits(np.frombuffer(r.to_bytes((M + 8) // 8, "little"), np.uint8), bitorder="little")
+    return np.nonzero(bits[:M + 1])[0].astype(np.int64)
+
+
+# --------------------------------------------------------------------------------------------- sections
+
+@dataclass(frozen=True)
+class Section:
+    """Data of a cross-section W x H for an item type: O', D^X, D^Y, D^Z, W*, H*."""
+    W: int
+    H: int
+    O: tuple
+    DX: tuple
+    DY: tuple
+    DZ: tuple
+    Wstar: int
+    Hstar: int
+
+    @property
+    def key(self):
+        """Cross-sections with the same key have identical block lengths."""
+        return (self.O, self.Wstar, self.Hstar)
+
+
+def section(l, w, h, rot, W, H):
+    """Section data, or None if no orientation fits in the cross-section (then lambda = INF)."""
+    O = tuple(d for d in orientations(l, w, h, rot) if d[1] <= W and d[2] <= H)
+    if not O:
+        return None
+    DX, DY, DZ = (tuple(sorted({d[a] for d in O})) for a in range(3))
+    return Section(W, H, O, DX, DY, DZ, int(sums(DY, W)[-1]), int(sums(DZ, H)[-1]))
+
+
+# --------------------------------------------------------------------------------------------- bounds
+
+def _grid_count(a, b, r):
+    return (a // r[0]) * (b // r[1])
+
+
+def layer_pattern(sec: Section, theta: int):
+    """Capacity c(theta) of a layer of thickness theta (equation (eq:layer)) and the pattern attaining it:
+    the best single grid, or two grids separated by a cut kappa parallel to the Y-axis or to the Z-axis."""
+    W, H = sec.W, sec.H
+    rects = sorted({(d[1], d[2]) for d in sec.O if d[0] <= theta})
+    best = (0, None)
+    for r in rects:
+        c = _grid_count(W, H, r)
+        if c > best[0]:
+            best = (c, ("grid", r))
+    for axis in ("Z", "Y"):
+        D = H if axis == "Z" else W
+        cuts = sums([r[1] if axis == "Z" else r[0] for r in rects], D)
+        cuts = cuts[(cuts > 0) & (cuts < D)]                     # C^Z_theta or C^Y_theta
+        if not len(cuts):
+            continue
+        if axis == "Z":
+            A = np.array([_grid_count(W, cuts, r) for r in rects]); B = np.array([_grid_count(W, H - cuts, r) for r in rects])
+        else:
+            A = np.array([_grid_count(cuts, H, r) for r in rects]); B = np.array([_grid_count(W - cuts, H, r) for r in rects])
+        tot = A.max(0) + B.max(0)
+        k = int(tot.argmax())
+        if tot[k] > best[0]:
+            best = (int(tot[k]), ("split" + axis, int(cuts[k]), rects[int(A[:, k].argmax())], rects[int(B[:, k].argmax())]))
+    return best
+
+
+def _expand(W, H, pat):
+    """(y, z, dy, dz) of the cells of a layer pattern."""
+    out = []
+
+    def fill(y0, z0, Ye, Ze, r):
+        for i in range(Ye // r[0]):
+            for k in range(Ze // r[1]):
+                out.append((y0 + i * r[0], z0 + k * r[1], r[0], r[1]))
+    if pat[0] == "grid":
+        fill(0, 0, W, H, pat[1])
+    elif pat[0] == "splitZ":
+        _, c, ra, rb = pat; fill(0, 0, W, c, ra); fill(0, c, W, H - c, rb)
+    else:
+        _, c, ra, rb = pat; fill(0, 0, c, H, ra); fill(c, 0, W - c, H, rb)
+    return out
+
+
+@dataclass
+class Layered:
+    """Layered construction: g(k) for k = 0..qmax (equation (eq:layer_dp)) and data to rebuild it."""
+    g: list
+    choice: list
+    layers: list   # (theta, c(theta), pattern)
+
+
+def layered(sec: Section, qmax: int) -> Layered:
+    layers = []
+    for theta in sec.DX:
+        c, pat = layer_pattern(sec, theta)
+        if c >= 1:
+            layers.append((theta, c, pat))
+    g, choice = [0] + [INF] * qmax, [None] * (qmax + 1)
+    for k in range(1, qmax + 1):
+        for li, (theta, c, _) in enumerate(layers):
+            val = theta + g[max(0, k - c)]
+            if val < g[k]:
+                g[k], choice[k] = val, li
+    return Layered(g, choice, layers)
+
+
+def layered_packing(sec: Section, lay: Layered, q: int) -> list:
+    """The first q items of the layered construction of length g(q)."""
+    seq, k = [], q
+    while k > 0:
+        li = lay.choice[k]; seq.append(li); k = max(0, k - lay.layers[li][1])
+    out, x = [], 0
+    for li in seq:
+        theta, _, pat = lay.layers[li]
+        for (y, z, dy, dz) in _expand(sec.W, sec.H, pat):
+            dx = min(d[0] for d in sec.O if d[1] == dy and d[2] == dz and d[0] <= theta)
+            out.append(PlacedItem(TYPE_ID, x, y, z, dx, dy, dz))
+        x += theta
+    return out[:q]
+
+
+def lb_vol(sec: Section, v: int, qmax: int, Lbar: int) -> list:
+    """LB^vol(q) = min{x in Sigma_inf(D^X): x W* H* >= q v} for q = 0..qmax (INF if greater than bar L)."""
+    NX = sums(sec.DX, Lbar)
+    area = sec.Wstar * sec.Hstar
+    out = [0]
+    for q in range(1, qmax + 1):
+        need = -(-q * v // area)                                   # ceil(q v / (W* H*))
+        i = int(np.searchsorted(NX, need, "left"))
+        out.append(int(NX[i]) if i < len(NX) else INF)
+    return out
+
+
+# --------------------------------------------------------------------------------------------- 0-1 model
+
+def mim_sets(Dlen: int, D, k: int, tau: int) -> dict:
+    """M(delta) of equation (eq:mim) for every extent delta in D, with threshold tau in (0, Dlen]."""
+    S = sums(D, Dlen, k)
+    out = {}
+    for d in sorted(set(D)):
+        low = S[(S < tau) & (S <= Dlen - d)]
+        high = (Dlen - d - S[S <= Dlen - d - tau]) if Dlen - d - tau >= 0 else np.zeros(0, np.int64)
+        out[d] = np.unique(np.concatenate([low, high]))
+    return out
+
+
+def best_tau(Dlen: int, D, k: int) -> int:
+    """Threshold minimizing the total number of positions sum_delta |M(delta)|."""
+    S = sums(D, Dlen, k)
+    ts = np.arange(1, Dlen + 1)
+    tot = np.zeros(len(ts), np.int64)
+    for d in sorted(set(D)):
+        nlow = np.searchsorted(S, np.minimum(ts - 1, Dlen - d), "right")    # sigma <= min(tau-1, Dlen-d)
+        rr = Dlen - d - ts
+        tot += nlow + np.where(rr >= 0, np.searchsorted(S, np.maximum(rr, 0), "right"), 0)
+    return int(ts[np.argmin(tot)])
+
+
+@dataclass
+class ModelResult:
+    status: str                 # 'empty' (Lambda empty), 'infeasible' or 'optimal'
+    length: object = None       # optimal value
+    items: list = None          # optimal block
+    nvars: int = 0
+    nrows: int = 0
+
+
+def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", threads=1, time_limit=None,
+                      use_mim=True, max_nnz=None) -> ModelResult:
+    """Builds and solves model (eq:blk_obj)-(eq:blk_dom) for Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L}."""
+    hi = Lbar if UB == INF else min(int(UB) - 1, Lbar)
+    S = sums(sec.DX, hi, q)
+    Lam = S[S >= LB]
+    if not len(Lam):
+        return ModelResult("empty")
+    Xbar = int(Lam.max())
+    PX = sums(sec.DX, Xbar, q - 1)
+    tY = best_tau(sec.W, sec.DY, q - 1) if use_mim else sec.W
+    tZ = best_tau(sec.H, sec.DZ, q - 1) if use_mim else sec.H
+    MY, MZ = mim_sets(sec.W, sec.DY, q - 1, tY), mim_sets(sec.H, sec.DZ, q - 1, tZ)
+    cols = []
+    for oi, (dx, dy, dz) in enumerate(sec.O):
+        px = PX[PX + dx <= Xbar]
+        if len(px) and len(MY[dy]) and len(MZ[dz]):
+            g = np.array(np.meshgrid(px, MY[dy], MZ[dz], indexing="ij")).reshape(3, -1).T
+            cols.append(np.column_stack([np.full(len(g), oi), g]))
+    if not cols:
+        return ModelResult("infeasible")
+    var = np.vstack(cols); nv = len(var)
+    d = np.array(sec.O, dtype=np.int64)[var[:, 0]]
+    GX = PX[PX < Xbar]
+    GY = np.unique(np.concatenate(list(MY.values())))
+    GZ = np.unique(np.concatenate(list(MZ.values())))
+    ix0, ix1 = np.searchsorted(GX, var[:, 1]), np.searchsorted(GX, var[:, 1] + d[:, 0])   # points in [p, p+delta)
+    iy0, iy1 = np.searchsorted(GY, var[:, 2]), np.searchsorted(GY, var[:, 2] + d[:, 1])
+    iz0, iz1 = np.searchsorted(GZ, var[:, 3]), np.searchsorted(GZ, var[:, 3] + d[:, 2])
+    nnz = int(((ix1 - ix0) * (iy1 - iy0) * (iz1 - iz0)).sum())
+    if max_nnz is not None and nnz > max_nnz:
+        raise SolverIncomplete(f"model too large: {nnz} nonzeros")
+    ny, nz = len(GY), len(GZ)
+    rows, colidx = [], []
+    for j in range(nv):
+        a, b, c = np.arange(ix0[j], ix1[j]), np.arange(iy0[j], iy1[j]), np.arange(iz0[j], iz1[j])
+        pts = ((a[:, None, None] * ny + b[None, :, None]) * nz + c[None, None, :]).ravel()
+        rows.append(pts); colidx.append(np.full(len(pts), j))
+    rows, colidx = np.concatenate(rows), np.concatenate(colidx)
+    uniq, inv, cnt = np.unique(rows, return_inverse=True, return_counts=True)
+    keep = cnt[inv] >= 2                     # a point covered by a single placement gives a redundant row
+    _, rinv = np.unique(inv[keep], return_inverse=True)
+    rows, colidx = rinv, colidx[keep]
+    nrows = int(rows.max()) + 1 if len(rows) else 0
+    right = (var[:, 1] + d[:, 0]).astype(np.int64)            # p^X_k + delta^X_k
+    from scipy.sparse import csr_matrix
+    A_pts = csr_matrix((np.ones(len(rows)), (rows, colidx)), shape=(nrows, nv))
+    status, ell, chosen = _solve(A_pts, right, q, LB, Xbar, solver, threads, time_limit)
+    if status == "infeasible":
+        return ModelResult("infeasible", nvars=nv, nrows=nrows)
+    items = [PlacedItem(TYPE_ID, int(var[j, 1]), int(var[j, 2]), int(var[j, 3]), *map(int, d[j])) for j in chosen]
+    return ModelResult("optimal", ell, items, nv, nrows)
+
+
+def _solve(A_pts, right, q, LB, Xbar, solver, threads, time_limit):
+    """min ell s.t. sum xi = q, A_pts xi <= 1, right_k xi_k <= ell, LB <= ell <= Xbar, xi binary, ell integer."""
+    nv = len(right)
+    if solver == "gurobi":
+        import gurobipy as gp
+        from gurobipy import GRB
+        m = gp.Model()
+        m.Params.OutputFlag = 0
+        m.Params.Threads = threads
+        m.Params.MIPGap = 0.0
+        m.Params.MIPGapAbs = 0.5            # ell is integer: a gap below 1 proves optimality
+        m.Params.DualReductions = 0         # distinguishes infeasible from unbounded
+        if time_limit is not None:
+            m.Params.TimeLimit = time_limit
+        xi = m.addMVar(nv, vtype=GRB.BINARY)
+        ell = m.addVar(lb=LB, ub=Xbar, vtype=GRB.INTEGER)
+        m.addConstr(xi.sum() == q)
+        if A_pts.shape[0]:
+            m.addConstr(A_pts @ xi <= 1)
+        import scipy.sparse as sp
+        m.addConstr(sp.diags(right.astype(float)) @ xi - ell <= 0)
+        m.setObjective(ell, GRB.MINIMIZE)
+        m.optimize()
+        if m.Status == GRB.INFEASIBLE:
+            return "infeasible", None, None
+        if m.Status != GRB.OPTIMAL:
+            raise SolverIncomplete(f"Gurobi status {m.Status}")
+        return "optimal", int(round(ell.X)), [int(j) for j in np.nonzero(xi.X > 0.5)[0]]
+    if solver == "highs":
+        from scipy.optimize import Bounds, LinearConstraint, milp
+        import scipy.sparse as sp
+        n = nv + 1
+        cons = [LinearConstraint(sp.csr_matrix(np.r_[np.ones(nv), 0.0][None, :]), q, q),
+                LinearConstraint(sp.hstack([sp.diags(right.astype(float)), -np.ones((nv, 1))]).tocsr(), -np.inf, 0)]
+        if A_pts.shape[0]:
+            cons.append(LinearConstraint(sp.hstack([A_pts, sp.csr_matrix((A_pts.shape[0], 1))]).tocsr(), -np.inf, 1))
+        opts = {"mip_rel_gap": 0.0}
+        if time_limit is not None:
+            opts["time_limit"] = time_limit
+        r = milp(np.r_[np.zeros(nv), 1.0], constraints=cons, integrality=np.ones(n),
+                 bounds=Bounds(np.r_[np.zeros(nv), LB], np.r_[np.ones(nv), Xbar]), options=opts)
+        if r.status == 2:
+            return "infeasible", None, None
+        if r.status != 0:
+            raise SolverIncomplete(f"HiGHS status {r.status}: {r.message}")
+        return "optimal", int(round(r.x[-1])), [int(j) for j in np.nonzero(r.x[:nv] > 0.5)[0]]
+    raise ValueError(f"unknown solver {solver}")
+
+
+# --------------------------------------------------------------------------------------------- compaction
+
+def compact(items: list, axis: int) -> list:
+    """Moves the items, in nondecreasing order of their coordinate along `axis`, as far as possible towards
+    the origin (as in the proof of Lemma 4.2). The result is again a packing."""
+    coord = ("x", "y", "z")[axis]
+    ext = ("dx", "dy", "dz")[axis]
+    others = [(("x", "dx"), ("y", "dy"), ("z", "dz"))[a] for a in range(3) if a != axis]
+    done = []
+    for it in sorted(items, key=lambda u: getattr(u, coord)):
+        new = 0
+        for j in done:
+            if all(getattr(it, c) < getattr(j, c) + getattr(j, e) and getattr(j, c) < getattr(it, c) + getattr(it, e)
+                   for c, e in others):
+                new = max(new, getattr(j, coord) + getattr(j, ext))
+        done.append(dataclasses.replace(it, **{coord: new}))
+    return done
+
+
+# --------------------------------------------------------------------------------------------- Algorithm 1
+
+@dataclass
+class BlockResult:
+    lam: object                  # lambda_s(q, W, H): integer, or INF (greater than bar L)
+    items: list = None           # optimal block (None if lam is INF)
+    method: str = ""
+    seconds: float = 0.0
+    nvars: int = 0
+
+
+def _certify(t: SKU, res: BlockResult, q: int, W: int, H: int):
+    """Validates the optimal block and checks that its occupied length equals lambda."""
+    if res.lam == INF:
+        return
+    occ = validate_block(t, res.items, q, int(res.lam), W, H)
+    if occ != res.lam:
+        raise Inconsistency(f"q={q}, W={W}, H={H}: block of length {occ} but lambda = {res.lam}")
+
+
+def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threads=1, time_limit=None,
+               use_bounds=True, use_mim=True, use_cache=True, log=None) -> dict:
+    """Algorithm 1: lambda_s(q, W, H) and an optimal block for q = 1..qbar and every cross-section (W, H).
+
+    Returns {(W, H): [None, BlockResult(q=1), ..., BlockResult(q=qbar)]}. The flags disable the bounds,
+    the meet-in-the-middle reduction or the reuse of equivalent cross-sections (used only for testing)."""
+    l, w, h, rot = item_type
+    t = SKU(TYPE_ID, l, w, h, d=qbar, n=qbar, rot=rot)
+    v = l * w * h
+    out, done, cache = {}, [], {}
+    for (W, H) in sorted(set(sections), key=lambda s: (-s[0] * s[1], -s[0], -s[1])):
+        sec = section(l, w, h, rot, W, H)
+        res = [None] + [BlockResult(INF, method="no_orientation") for _ in range(qbar)]
+        if sec is not None and use_cache and sec.key in cache:
+            src = cache[sec.key]
+            for q in range(1, qbar + 1):
+                r = src[q]
+                items = None if r.lam == INF else compact(compact(r.items, 1), 2)
+                res[q] = BlockResult(r.lam, items, "equivalent")
+                _certify(t, res[q], q, W, H)
+        elif sec is not None:
+            lay = layered(sec, qbar) if use_bounds else None
+            lbv = lb_vol(sec, v, qbar, Lbar) if use_bounds else None
+            for q in range(1, qbar + 1):
+                t0 = time.time()
+                if use_bounds:
+                    LB = max([lbv[q], res[q - 1].lam if q > 1 else 0] +
+                             [out[s][q].lam for s in done if s[0] >= W and s[1] >= H])
+                    if LB > Lbar:
+                        for k in range(q, qbar + 1):
+                            res[k] = BlockResult(INF, method="LB>Lbar")
+                        break
+                    UB = lay.g[q] if lay.g[q] <= Lbar else INF
+                else:
+                    LB, UB = 0, INF
+                if use_bounds and LB == UB:
+                    r = BlockResult(UB, layered_packing(sec, lay, q), "bounds")
+                else:
+                    mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim)
+                    if mr.status == "optimal":
+                        r = BlockResult(mr.length, mr.items, "model", nvars=mr.nvars)
+                    elif UB != INF:
+                        r = BlockResult(UB, layered_packing(sec, lay, q), "model:" + mr.status, nvars=mr.nvars)
+                    else:
+                        r = BlockResult(INF, None, "model:" + mr.status, nvars=mr.nvars)
+                r.seconds = time.time() - t0
+                _certify(t, r, q, W, H)
+                if use_bounds and r.lam != INF and r.lam < LB:
+                    raise Inconsistency(f"q={q}, W={W}, H={H}: lambda = {r.lam} < LB = {LB}")
+                res[q] = r
+                if log is not None:
+                    log(dict(type=item_type, W=W, H=H, q=q, lam=r.lam, method=r.method, seconds=round(r.seconds, 3), nvars=r.nvars))
+                if use_bounds and r.lam == INF:
+                    for k in range(q + 1, qbar + 1):
+                        res[k] = BlockResult(INF, method="monotone")
+                    break
+            if use_cache:
+                cache[sec.key] = res
+        out[(W, H)] = res
+        done.append((W, H))
+    return out
+
+
+def block_lengths(results: dict, bin_types, qbar: int) -> dict:
+    """X*_{s,q,t} of equation (eq:block_length) from the output of Algorithm 1: {(q, t.id): value or INF}."""
+    X = {}
+    for tb in bin_types:
+        res = results[(tb.W, tb.H)]
+        for q in range(1, qbar + 1):
+            lam = res[q].lam
+            X[(q, tb.id)] = lam if lam <= tb.L else INF
+    return X
