@@ -225,12 +225,18 @@ def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", 
     if not len(Lam):
         return ModelResult("empty")
     Xbar = int(Lam.max())
-    PX = sums(sec.DX, Xbar, q - 1)
-    tY = best_tau(sec.W, sec.DY, q - 1) if use_mim else sec.W
-    tZ = best_tau(sec.H, sec.DZ, q - 1) if use_mim else sec.H
-    MY, MZ = mim_sets(sec.W, sec.DY, q - 1, tY), mim_sets(sec.H, sec.DZ, q - 1, tZ)
+    # Every item of a block of length at most bar X has delta^X <= bar X, and the proofs of Lemmas 4.2 and 4.3 only
+    # use the extents of the items of the block: both lemmas hold with O' replaced by O'(bar X).
+    O = tuple(d for d in sec.O if d[0] <= Xbar)
+    if not O:
+        return ModelResult("infeasible")
+    DX, DY, DZ = (sorted({d[a] for d in O}) for a in range(3))
+    PX = sums(DX, Xbar, q - 1)
+    tY = best_tau(sec.W, DY, q - 1) if use_mim else sec.W
+    tZ = best_tau(sec.H, DZ, q - 1) if use_mim else sec.H
+    MY, MZ = mim_sets(sec.W, DY, q - 1, tY), mim_sets(sec.H, DZ, q - 1, tZ)
     cols = []
-    for oi, (dx, dy, dz) in enumerate(sec.O):
+    for oi, (dx, dy, dz) in enumerate(O):
         px = PX[PX + dx <= Xbar]
         if len(px) and len(MY[dy]) and len(MZ[dz]):
             g = np.array(np.meshgrid(px, MY[dy], MZ[dz], indexing="ij")).reshape(3, -1).T
@@ -238,7 +244,7 @@ def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", 
     if not cols:
         return ModelResult("infeasible")
     var = np.vstack(cols); nv = len(var)
-    d = np.array(sec.O, dtype=np.int64)[var[:, 0]]
+    d = np.array(O, dtype=np.int64)[var[:, 0]]
     GX = PX[PX < Xbar]
     GY = np.unique(np.concatenate(list(MY.values())))
     GZ = np.unique(np.concatenate(list(MZ.values())))
@@ -359,7 +365,7 @@ def _certify(t: SKU, res: BlockResult, q: int, W: int, H: int):
 
 
 def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threads=1, time_limit=None,
-               use_bounds=True, use_mim=True, use_cache=True, log=None) -> dict:
+               use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None) -> dict:
     """Algorithm 1: lambda_s(q, W, H) and an optimal block for q = 1..qbar and every cross-section (W, H).
 
     Returns {(W, H): [None, BlockResult(q=1), ..., BlockResult(q=qbar)]}. The flags disable the bounds,
@@ -396,7 +402,7 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
                 if use_bounds and LB == UB:
                     r = BlockResult(UB, layered_packing(sec, lay, q), "bounds")
                 else:
-                    mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim)
+                    mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz)
                     best, resolves = None, 0
                     while mr.status == "optimal":
                         occ = max(u.x + u.dx for u in mr.items)
@@ -408,7 +414,7 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
                         # is not trusted: the block is kept as an upper bound and the model is solved again for
                         # shorter lengths, until it is infeasible (Proposition 4.2) or returns a tight solution.
                         UB, best, resolves = occ, mr.items, resolves + 1
-                        mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim)
+                        mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz)
                     tag = "model" + ("+resolve" if resolves else "")
                     if mr.status == "optimal":
                         r = BlockResult(mr.length, mr.items, tag, nvars=mr.nvars)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs Algorithm 1 on the item types of a dataset (one chunk of them) and writes the block lengths.
 
-Every value is exact: the solver runs without time limit, any status other than optimal or infeasible stops
-the run with an error, and every optimal block is checked by the independent validator. Rows of an item
+Every value is exact: a value is written only if the solver proves optimality or infeasibility, and every
+optimal block is checked by the independent validator. Item types that cannot be solved within the limits
+(time per model, size of the model, memory) are recorded as pending and written to no result file. Rows of an item
 type are written only when the item type is complete, so an interrupted run can simply be relaunched.
 
 Usage: python scripts/run_algorithm1.py --data data --dataset DS-4 --chunk 0 --nchunks 200 --out results
@@ -15,8 +16,14 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from bindim.block import INF, algorithm1          # noqa: E402
+from bindim.block import INF, SolverIncomplete, algorithm1          # noqa: E402
 from bindim.data import load_instance              # noqa: E402
+
+try:
+    from gurobipy import GurobiError
+except ImportError:                                  # HiGHS only
+    class GurobiError(Exception):
+        pass
 
 FIELDS = ["dataset", "l", "w", "h", "rot", "W", "H", "q", "lam", "method", "seconds", "nvars"]
 
@@ -38,6 +45,10 @@ def main():
     ap.add_argument("--solver", default="gurobi", choices=["gurobi", "highs"])
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--save-blocks", action="store_true")
+    ap.add_argument("--time-limit", type=float, default=14400,
+                    help="seconds per block model; item types with an unfinished model are recorded as pending (0: no limit)")
+    ap.add_argument("--max-nnz", type=float, default=5e7,
+                    help="item types needing a block model with more nonzeros are recorded as pending (0: no limit)")
     ap.add_argument("--limit", type=int, default=None, help="process only the first LIMIT item types of the chunk")
     a = ap.parse_args()
 
@@ -72,7 +83,16 @@ def main():
         if it in done:
             continue
         t0 = time.time()
-        res = algorithm1(it, qb, secs, Lbar, solver=a.solver, threads=a.threads, time_limit=None)
+        try:
+            res = algorithm1(it, qb, secs, Lbar, solver=a.solver, threads=a.threads,
+                             time_limit=a.time_limit if a.time_limit > 0 else None,
+                             max_nnz=int(a.max_nnz) if a.max_nnz > 0 else None)
+        except (SolverIncomplete, MemoryError, GurobiError) as e:     # an Inconsistency is not caught: it stops the run
+            # No row is written for this item type, so combine.py reports it as missing; it is retried on relaunch.
+            with open(os.path.join(a.out, f"pending_{tag}.csv"), "a") as f:
+                f.write(f"{it[0]},{it[1]},{it[2]},{it[3]},{qb},{type(e).__name__}: {str(e).replace(',', ';')}\n")
+            print(f"{tag}: {it} qbar={qb} PENDING ({type(e).__name__}: {e})", flush=True)
+            continue
         out = []
         for (W, H), lst in res.items():
             for q in range(1, qb + 1):

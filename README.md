@@ -21,8 +21,8 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 ## Guarantees
 
 - All geometry uses integers (0.01 cm), so there are no rounding errors.
-- Solvers run without time limit by default. Any status other than optimal or infeasible raises
-  `SolverIncomplete`; such a result is never stored.
+- Any solver status other than optimal or infeasible (for example, a time limit) raises `SolverIncomplete`;
+  such a result is never stored.
 - Every optimal block is checked by the independent validator, and its occupied length must equal the
   computed block length. A block length below its proven lower bound raises `Inconsistency`.
 - The MILP solution is checked against Definition 4.4, converted into a three-dimensional solution and
@@ -50,6 +50,11 @@ python3 -m pytest -q
 qsub -v DATASET=DS-4,NCHUNKS=200 -J 0-199 euler/run_algorithm1.pbs
 python3 scripts/combine.py --data data --dataset DS-4 --res results/DS-4
 ```
+
+An item type that needs a block model with more than `--max-nnz` nonzeros (default 5e7), whose model is not
+solved within `--time-limit` seconds (default 14400), or for which Gurobi fails or memory runs out, is not written to the results: it is listed in `pending_<DS>_<chunk>.csv` and the
+run continues with the next item type. `combine.py` then reports its rows as missing, and it is retried
+whenever the chunk is relaunched (for example, with a larger `--max-nnz` on a node with more memory).
 
 A subjob that is cut (for example, by the walltime) is relaunched with the same command: rows are written
 per complete item type, and incomplete item types are recomputed. `blocks_*.jsonl` (with `--save-blocks`)
