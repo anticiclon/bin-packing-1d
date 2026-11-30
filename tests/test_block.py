@@ -78,6 +78,64 @@ def test_variants_and_solvers_agree():
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_mim=False)) == ref
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_cache=False)) == ref
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_guillotine=False)) == ref
+        assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_concat=False)) == ref
+
+
+def test_concatenation_bound():
+    """The concatenation of optimal blocks is used as upper bound and gives the same block lengths (its blocks are
+    validated inside algorithm1). In small random cases it is rarely needed, so a case where it is used is fixed;
+    the agreement on random cases is checked in test_variants_and_solvers_agree."""
+    case = ((3, 5, 5, False), 8, [(8, 7), (11, 15), (4, 7)], 34)
+    for guillotine in (True, False):
+        res = algorithm1(*case, solver="gurobi", use_guillotine=guillotine)
+        assert any("concat" in r.method for lst in res.values() for r in lst[1:])
+        assert lams(res) == lams(algorithm1(*case, solver="gurobi", use_guillotine=guillotine, use_concat=False))
+
+
+def test_partial_results_on_failure(monkeypatch):
+    """When a block model cannot be solved, the exception carries the block lengths computed before it (equal to
+    those of a complete run) and the block that failed, with its bounds."""
+    import bindim.block as blk
+    from bindim.block import SolverIncomplete
+    from bindim.data import SKU
+    from bindim.validate import validate_block
+    rng = random.Random(13)
+    original = blk.solve_block_model
+    tested = 0
+    for _ in range(40):
+        it = rand_type(rng, 2, 9)
+        secs = list({(rng.randint(3, 16), rng.randint(3, 16)) for _ in range(3)})
+        Lbar, qbar = rng.randint(12, 40), rng.randint(2, 8)
+        calls = []
+        monkeypatch.setattr(blk, "solve_block_model", lambda *a, **k: calls.append(a) or original(*a, **k))
+        ref = algorithm1(it, qbar, secs, Lbar, solver="gurobi")
+        if len(calls) < 2:
+            continue
+        fail_at = rng.randint(2, len(calls))                          # the failing call is not the first one
+        failed = []
+
+        def fake(*a, **k):
+            failed.append(a)
+            if len(failed) == fail_at:
+                raise SolverIncomplete("test")
+            return original(*a, **k)
+        monkeypatch.setattr(blk, "solve_block_model", fake)
+        with pytest.raises(SolverIncomplete) as ei:
+            algorithm1(it, qbar, secs, Lbar, solver="gurobi")
+        sec, q, LB, UB = failed[-1][:4]
+        e = ei.value
+        assert e.case == dict(W=sec.W, H=sec.H, q=q, LB=LB, UB=UB)
+        assert len(e.partial[(sec.W, sec.H)]) == q - 1
+        t = SKU("item", *it[:3], d=qbar, n=qbar, rot=it[3])
+        for (W, H), lst in e.partial.items():
+            assert len(lst) == (q - 1 if (W, H) == (sec.W, sec.H) else qbar)
+            for k, r in enumerate(lst, start=1):
+                assert r.lam == ref[(W, H)][k].lam
+                if r.lam != INF:
+                    assert validate_block(t, r.items, k, int(r.lam), W, H) == r.lam
+        tested += 1
+    monkeypatch.setattr(blk, "solve_block_model", original)
+    assert tested >= 10
 
 
 # ------------------------------------------------------------------------------- properties

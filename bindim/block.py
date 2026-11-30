@@ -452,6 +452,11 @@ def compact(items: list, axis: int) -> list:
     return done
 
 
+def concatenate(items1: list, items2: list, shift: int) -> list:
+    """Block made of two blocks placed one after the other along X, the second one shifted by `shift`."""
+    return list(items1) + [dataclasses.replace(u, x=u.x + shift) for u in items2]
+
+
 # --------------------------------------------------------------------------------------------- Algorithm 1
 
 @dataclass
@@ -473,18 +478,40 @@ def _certify(t: SKU, res: BlockResult, q: int, W: int, H: int):
 
 
 def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threads=1, time_limit=None,
-               use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None, use_guillotine=True) -> dict:
+               use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None, use_guillotine=True,
+               use_concat=True) -> dict:
     """Algorithm 1: lambda_s(q, W, H) and an optimal block for q = 1..qbar and every cross-section (W, H).
 
     Returns {(W, H): [None, BlockResult(q=1), ..., BlockResult(q=qbar)]}. The flags disable the bounds,
-    the meet-in-the-middle reduction or the reuse of equivalent cross-sections (used only for testing)."""
+    the meet-in-the-middle reduction, the reuse of equivalent cross-sections, the guillotine construction or the
+    concatenation of optimal blocks (used only for testing).
+
+    If an exception interrupts the computation (for example SolverIncomplete), it is re-raised with two attributes:
+    `partial`, {(W, H): [BlockResult(q=1), ..., BlockResult(q=k)]} with the block lengths already computed, and
+    `case`, dict(W, H, q, LB, UB) of the block being computed (None if the failure happened outside a block)."""
+    state = dict(out={}, W=None, H=None, res=None, q=0, LB=None, UB=None)
+    try:
+        return _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim,
+                           use_cache, log, max_nnz, use_guillotine, use_concat, state)
+    except BaseException as e:
+        out = state["out"]
+        e.partial = {s: r[1:] for s, r in out.items()}
+        if state["q"] > 0 and (state["W"], state["H"]) not in out:
+            e.partial[(state["W"], state["H"])] = state["res"][1:state["q"]]
+        e.case = None if state["q"] == 0 else {k: state[k] for k in ("W", "H", "q", "LB", "UB")}
+        raise
+
+
+def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim, use_cache, log,
+                max_nnz, use_guillotine, use_concat, state) -> dict:
     l, w, h, rot = item_type
     t = SKU(TYPE_ID, l, w, h, d=qbar, n=qbar, rot=rot)
     v = l * w * h
-    out, done, cache = {}, [], {}
+    out, done, cache = state["out"], [], {}
     for (W, H) in sorted(set(sections), key=lambda s: (-s[0] * s[1], -s[0], -s[1])):
         sec = section(l, w, h, rot, W, H)
         res = [None] + [BlockResult(INF, method="no_orientation") for _ in range(qbar)]
+        state.update(W=W, H=H, res=res, q=0, LB=None, UB=None)
         if sec is not None and use_cache and sec.key in cache:
             src = cache[sec.key]
             for q in range(1, qbar + 1):
@@ -498,6 +525,8 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
             G, G_tried = None, not use_guillotine
             for q in range(1, qbar + 1):
                 t0 = time.time()
+                state.update(q=q, LB=None, UB=None)
+                src = ""
                 if use_bounds:
                     LB = max([lbv[q], res[q - 1].lam if q > 1 else 0] +
                              [out[s][q].lam for s in done if s[0] >= W and s[1] >= H])
@@ -506,17 +535,26 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
                             res[k] = BlockResult(INF, method="LB>Lbar")
                         break
                     UB = lay.g[q] if lay.g[q] <= Lbar else INF
-                    construct = lambda q=q: layered_packing(sec, lay, q)
+                    construct, src = (lambda q=q: layered_packing(sec, lay, q)), "layers"
                     if LB < UB and not G_tried:       # the guillotine tables are built only when the layers do not suffice
                         G_tried = True
                         G = guillotine(sec, lay.g[qbar] if lay.g[qbar] <= Lbar else Lbar)
                     if LB < UB and G is not None and guillotine_ub(G, q) < UB:
                         UB = guillotine_ub(G, q)
-                        construct = lambda q=q: guillotine_packing(sec, G, q)
+                        construct, src = (lambda q=q: guillotine_packing(sec, G, q)), "guillotine"
+                    if LB < UB and use_concat:
+                        # optimal blocks of q1 and q - q1 items (both already computed) one after the other along X
+                        c, q1 = min(((res[k].lam + res[q - k].lam, k) for k in range(1, q // 2 + 1)
+                                     if res[k].lam != INF and res[q - k].lam != INF), default=(INF, None))
+                        if c < UB and c <= Lbar:
+                            UB = c
+                            construct = lambda q=q, q1=q1: concatenate(res[q1].items, res[q - q1].items, res[q1].lam)
+                            src = "concat"
                 else:
                     LB, UB = 0, INF
+                state.update(LB=LB, UB=UB)
                 if use_bounds and LB == UB:
-                    r = BlockResult(UB, construct(), "bounds")
+                    r = BlockResult(UB, construct(), "bounds:" + src)
                 else:
                     mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz)
                     best, resolves = None, 0
@@ -537,7 +575,7 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
                     elif best is not None:
                         r = BlockResult(UB, best, tag + ":" + mr.status, nvars=mr.nvars)
                     elif UB != INF:
-                        r = BlockResult(UB, construct(), "model:" + mr.status, nvars=mr.nvars)
+                        r = BlockResult(UB, construct(), "model:" + mr.status + ":" + src, nvars=mr.nvars)
                     else:
                         r = BlockResult(INF, None, "model:" + mr.status, nvars=mr.nvars)
                 r.seconds = time.time() - t0

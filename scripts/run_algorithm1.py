@@ -2,9 +2,12 @@
 """Runs Algorithm 1 on the item types of a dataset (one chunk of them) and writes the block lengths.
 
 Every value is exact: a value is written only if the solver proves optimality or infeasibility, and every
-optimal block is checked by the independent validator. Item types that cannot be solved within the limits
-(time per model, size of the model, memory) are recorded as pending and written to no result file. Rows of an item
-type are written only when the item type is complete, so an interrupted run can simply be relaunched.
+optimal block is checked by the independent validator. Rows of an item type are written only when the item type is
+complete, so an interrupted run can simply be relaunched. Item types that cannot be solved within the limits (time
+per model, size of the model, memory) are written to no result file; instead, the block that could not be computed is
+recorded in unfinished_<tag>.csv, the block lengths computed before it in partial_<tag>.csv, and the optimal blocks
+of its cross-section for smaller q in partial_blocks_<tag>.jsonl. A relaunch retries these item types and replaces
+their rows in the three files.
 
 Usage: python scripts/run_algorithm1.py --data data --dataset DS-4 --chunk 0 --nchunks 200 --out results
 """
@@ -26,6 +29,54 @@ except ImportError:                                  # HiGHS only
         pass
 
 FIELDS = ["dataset", "l", "w", "h", "rot", "W", "H", "q", "lam", "method", "seconds", "nvars"]
+UNFINISHED_FIELDS = ["dataset", "l", "w", "h", "rot", "qbar", "W", "H", "q", "LB", "UB", "error"]
+
+
+def _type_of(r):
+    return int(r["l"]), int(r["w"]), int(r["h"]), r["rot"] in (True, "True")
+
+
+def _replace_csv(path, fields, it, rows):
+    """Rewrites the CSV file at `path` without the rows of item type `it`, followed by `rows`."""
+    old = []
+    if os.path.exists(path):
+        with open(path, newline="") as f:
+            old = [r for r in csv.DictReader(f) if _type_of(r) != it]
+    with open(path, "w", newline="") as f:
+        wr = csv.DictWriter(f, fields)
+        wr.writeheader()
+        wr.writerows(old + rows)
+
+
+def _bound(x):
+    return "" if x is None else (-1 if x == INF else int(x))
+
+
+def record_unfinished(out_dir, tag, dataset, it, qb, e):
+    """Writes the block that could not be computed and what was computed before it (see the module docstring)."""
+    case = getattr(e, "case", None) or {}
+    partial = getattr(e, "partial", {})
+    err = f"{type(e).__name__}: {e}"
+    _replace_csv(os.path.join(out_dir, f"unfinished_{tag}.csv"), UNFINISHED_FIELDS, it,
+                 [dict(dataset=dataset, l=it[0], w=it[1], h=it[2], rot=it[3], qbar=qb, W=_bound(case.get("W")),
+                       H=_bound(case.get("H")), q=_bound(case.get("q")), LB=_bound(case.get("LB")),
+                       UB=_bound(case.get("UB")), error=err)])
+    rows = [dict(dataset=dataset, l=it[0], w=it[1], h=it[2], rot=it[3], W=W, H=H, q=q,
+                 lam=-1 if r.lam == INF else int(r.lam), method=r.method, seconds=round(r.seconds, 3), nvars=r.nvars)
+            for (W, H), lst in sorted(partial.items()) for q, r in enumerate(lst, start=1)]
+    _replace_csv(os.path.join(out_dir, f"partial_{tag}.csv"), FIELDS, it, rows)
+    path = os.path.join(out_dir, f"partial_blocks_{tag}.jsonl")
+    old = []
+    if os.path.exists(path):
+        with open(path) as f:
+            old = [line for line in f if tuple(json.loads(line)["type"]) != it]
+    sec = (case.get("W"), case.get("H"))
+    with open(path, "w") as f:
+        f.writelines(old)
+        for q, r in enumerate(partial.get(sec, []), start=1):
+            if r.lam != INF:
+                f.write(json.dumps(dict(type=it, W=sec[0], H=sec[1], q=q, lam=int(r.lam),
+                                        items=[[u.x, u.y, u.z, u.dx, u.dy, u.dz] for u in r.items])) + "\n")
 
 
 def item_types(inst):
@@ -46,9 +97,9 @@ def main():
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--save-blocks", action="store_true")
     ap.add_argument("--time-limit", type=float, default=14400,
-                    help="seconds per block model; item types with an unfinished model are recorded as pending (0: no limit)")
+                    help="seconds per block model; item types with an unfinished model are recorded as unfinished (0: no limit)")
     ap.add_argument("--max-nnz", type=float, default=5e7,
-                    help="item types needing a block model with more nonzeros are recorded as pending (0: no limit)")
+                    help="item types needing a block model with more nonzeros are recorded as unfinished (0: no limit)")
     ap.add_argument("--limit", type=int, default=None, help="process only the first LIMIT item types of the chunk")
     a = ap.parse_args()
 
@@ -88,10 +139,11 @@ def main():
                              time_limit=a.time_limit if a.time_limit > 0 else None,
                              max_nnz=int(a.max_nnz) if a.max_nnz > 0 else None)
         except (SolverIncomplete, MemoryError, GurobiError) as e:     # an Inconsistency is not caught: it stops the run
-            # No row is written for this item type, so combine.py reports it as missing; it is retried on relaunch.
-            with open(os.path.join(a.out, f"pending_{tag}.csv"), "a") as f:
-                f.write(f"{it[0]},{it[1]},{it[2]},{it[3]},{qb},{type(e).__name__}: {str(e).replace(',', ';')}\n")
-            print(f"{tag}: {it} qbar={qb} PENDING ({type(e).__name__}: {e})", flush=True)
+            # No row is written to the result file for this item type, so combine.py reports it as missing; it is
+            # retried on relaunch.
+            record_unfinished(a.out, tag, a.dataset, it, qb, e)
+            print(f"{tag}: {it} qbar={qb} UNFINISHED at {getattr(e, 'case', None)} ({type(e).__name__}: {e})",
+                  flush=True)
             continue
         out = []
         for (W, H), lst in res.items():
