@@ -9,7 +9,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 |---|---|---|
 | `bindim/data.py` | instances, orientations, bin catalog; lengths as integers in 0.01 cm | Section 3 |
 | `bindim/validate.py` | independent validator of solutions and blocks | Section 3 |
-| `bindim/block.py` | block lengths λ_s(q, W, H): bounds, 0-1 model, Algorithm 1 | Sections 4.2–4.3 |
+| `bindim/block.py` | block lengths λ_s(q, W, H): bounds (layers and 3D guillotine construction), 0-1 model, Algorithm 1 | Sections 4.2–4.3 |
 | `bindim/milp1d.py` | X\*\_{s,q,t}, z^UB, \|J_t\|, MILP, reconstruction in 3D | Section 4.4, Section 5 |
 | `tests/` | test suite and independent oracles (`oracles.py`) | |
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |

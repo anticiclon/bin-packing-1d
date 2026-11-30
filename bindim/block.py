@@ -182,6 +182,92 @@ def lb_vol(sec: Section, v: int, qmax: int, Lbar: int) -> list:
     return out
 
 
+# --------------------------------------------------------------------------------------------- guillotine construction
+
+@dataclass
+class Guillotine:
+    """Optimal 3D guillotine packing counts on normal sizes: F[i, j, k] is the largest number of units that fit in
+    a box NX[i] x NY[j] x NZ[k] by recursive edge-to-edge cuts along X, Y or Z, each final piece holding one unit.
+    Layers and columns are particular cases."""
+    NX: object
+    NY: object
+    NZ: object
+    K: tuple                # largest normal size <= size minus cut, per axis
+    Hc: tuple               # number of cut sizes in (0, size/2] (plus one), per axis
+    F: object
+
+
+def _cut_index(N):
+    return np.searchsorted(N, N[:, None] - N[None, :], "right") - 1
+
+
+def guillotine(sec: Section, Xmax: int, max_states=2e7, max_rows=2e5):
+    """Guillotine counts for lengths up to Xmax, or None if the tables would be too large (then only the layered
+    construction is used, which affects the upper bound but never the exactness of the results)."""
+    NX, NY, NZ = sums(sec.DX, Xmax), sums(sec.DY, sec.W), sums(sec.DZ, sec.H)
+    nx, ny, nz = len(NX), len(NY), len(NZ)
+    if nx * ny * nz > max_states or nx * ny > max_rows:
+        return None
+    KX, KY, KZ = _cut_index(NX), _cut_index(NY), _cut_index(NZ)
+    HX, HY, HZ = (np.searchsorted(N, N // 2, "right") for N in (NX, NY, NZ))
+    F = np.zeros((nx, ny, nz), np.int32)
+    for (dx, dy, dz) in sec.O:
+        F |= ((NX >= dx)[:, None, None] & (NY >= dy)[None, :, None] & (NZ >= dz)[None, None, :]).astype(np.int32)
+    zmask = np.arange(nz)[None, :] < HZ[:, None]
+    zmask[:, 0] = False
+    KZm = np.where(zmask, KZ, 0)
+    for i in range(nx):
+        for j in range(ny):
+            v = F[i, j, :].copy()
+            if HX[i] > 1:
+                v = np.maximum(v, (F[1:HX[i], j, :] + F[KX[i, 1:HX[i]], j, :]).max(0))
+            if HY[j] > 1:
+                v = np.maximum(v, (F[i, 1:HY[j], :] + F[i, KY[j, 1:HY[j]], :]).max(0))
+            while True:                                   # cuts along Z, combined until no value improves
+                nv_ = np.maximum(v, np.where(zmask, v[None, :] + v[KZm], 0).max(1))
+                if np.array_equal(nv_, v):
+                    break
+                v = nv_
+            F[i, j, :] = v
+    return Guillotine(NX, NY, NZ, (KX, KY, KZ), (HX, HY, HZ), F)
+
+
+def guillotine_ub(G: Guillotine, q: int):
+    """Smallest normal length whose guillotine count (full cross-section) reaches q, or INF."""
+    ok = np.nonzero(G.F[:, -1, -1] >= q)[0]
+    return int(G.NX[ok[0]]) if len(ok) else INF
+
+
+def guillotine_packing(sec: Section, G: Guillotine, q: int) -> list:
+    """Rebuilds the guillotine packing of length guillotine_ub(G, q) and keeps q units, those ending last along X."""
+    i0 = int(np.nonzero(G.F[:, -1, -1] >= q)[0][0])
+    N, (KX, KY, KZ), (HX, HY, HZ), F = (G.NX, G.NY, G.NZ), G.K, G.Hc, G.F
+    out, stack = [], [(i0, len(G.NY) - 1, len(G.NZ) - 1, 0, 0, 0)]
+    while stack:
+        i, j, k, x0, y0, z0 = stack.pop()
+        f = F[i, j, k]
+        if f == 0:
+            continue
+        a = next((a for a in range(1, HX[i]) if F[a, j, k] + F[KX[i, a], j, k] == f), None)
+        if a is not None:
+            stack += [(a, j, k, x0, y0, z0), (KX[i, a], j, k, x0 + int(N[0][a]), y0, z0)]
+            continue
+        b = next((b for b in range(1, HY[j]) if F[i, b, k] + F[i, KY[j, b], k] == f), None)
+        if b is not None:
+            stack += [(i, b, k, x0, y0, z0), (i, KY[j, b], k, x0, y0 + int(N[1][b]), z0)]
+            continue
+        c = next((c for c in range(1, HZ[k]) if F[i, j, c] + F[i, j, KZ[k, c]] == f), None)
+        if c is not None:
+            stack += [(i, j, c, x0, y0, z0), (i, j, KZ[k, c], x0, y0, z0 + int(N[2][c]))]
+            continue
+        if f != 1:
+            raise Inconsistency("guillotine table cannot be rebuilt")
+        d = next(o for o in sec.O if o[0] <= N[0][i] and o[1] <= N[1][j] and o[2] <= N[2][k])
+        out.append(PlacedItem(TYPE_ID, int(x0), int(y0), int(z0), *d))
+    out.sort(key=lambda u: -(u.x + u.dx))
+    return out[:q]
+
+
 # --------------------------------------------------------------------------------------------- 0-1 model
 
 def mim_sets(Dlen: int, D, k: int, tau: int) -> dict:
@@ -387,7 +473,7 @@ def _certify(t: SKU, res: BlockResult, q: int, W: int, H: int):
 
 
 def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threads=1, time_limit=None,
-               use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None) -> dict:
+               use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None, use_guillotine=True) -> dict:
     """Algorithm 1: lambda_s(q, W, H) and an optimal block for q = 1..qbar and every cross-section (W, H).
 
     Returns {(W, H): [None, BlockResult(q=1), ..., BlockResult(q=qbar)]}. The flags disable the bounds,
@@ -409,6 +495,7 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
         elif sec is not None:
             lay = layered(sec, qbar) if use_bounds else None
             lbv = lb_vol(sec, v, qbar, Lbar) if use_bounds else None
+            G, G_tried = None, not use_guillotine
             for q in range(1, qbar + 1):
                 t0 = time.time()
                 if use_bounds:
@@ -419,10 +506,17 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
                             res[k] = BlockResult(INF, method="LB>Lbar")
                         break
                     UB = lay.g[q] if lay.g[q] <= Lbar else INF
+                    construct = lambda q=q: layered_packing(sec, lay, q)
+                    if LB < UB and not G_tried:       # the guillotine tables are built only when the layers do not suffice
+                        G_tried = True
+                        G = guillotine(sec, lay.g[qbar] if lay.g[qbar] <= Lbar else Lbar)
+                    if LB < UB and G is not None and guillotine_ub(G, q) < UB:
+                        UB = guillotine_ub(G, q)
+                        construct = lambda q=q: guillotine_packing(sec, G, q)
                 else:
                     LB, UB = 0, INF
                 if use_bounds and LB == UB:
-                    r = BlockResult(UB, layered_packing(sec, lay, q), "bounds")
+                    r = BlockResult(UB, construct(), "bounds")
                 else:
                     mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz)
                     best, resolves = None, 0
@@ -443,7 +537,7 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
                     elif best is not None:
                         r = BlockResult(UB, best, tag + ":" + mr.status, nvars=mr.nvars)
                     elif UB != INF:
-                        r = BlockResult(UB, layered_packing(sec, lay, q), "model:" + mr.status, nvars=mr.nvars)
+                        r = BlockResult(UB, construct(), "model:" + mr.status, nvars=mr.nvars)
                     else:
                         r = BlockResult(INF, None, "model:" + mr.status, nvars=mr.nvars)
                 r.seconds = time.time() - t0

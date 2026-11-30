@@ -77,6 +77,7 @@ def test_variants_and_solvers_agree():
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_bounds=False)) == ref
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_mim=False)) == ref
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_cache=False)) == ref
+        assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_guillotine=False)) == ref
 
 
 # ------------------------------------------------------------------------------- properties
@@ -148,3 +149,36 @@ def test_untrusted_solver_value(monkeypatch):
         for q in range(1, qbar + 1):
             assert res[(W, H)][q].lam == brute_lambda(*it, W, H, q, Lbar)
     assert calls["n"] > 0
+
+
+def test_guillotine_construction():
+    """The guillotine construction is a valid packing: never below the exhaustive optimum, rebuilt and validated,
+    and never worse than the layered construction."""
+    from bindim.block import guillotine, guillotine_packing, guillotine_ub, TYPE_ID
+    from bindim.data import SKU
+    from bindim.validate import validate_block
+    rng = random.Random(10)
+    for _ in range(80):
+        it = rand_type(rng, 1, 4)
+        W, H, Lbar, qbar = rng.randint(1, 6), rng.randint(1, 6), rng.randint(3, 12), rng.randint(1, 5)
+        sec = section(*it, W, H)
+        if sec is None:
+            continue
+        G = guillotine(sec, Lbar)
+        g = layered(sec, qbar).g
+        for q in range(1, qbar + 1):
+            ub = guillotine_ub(G, q)
+            assert ub <= g[q] or g[q] > Lbar          # the tables only cover lengths up to Lbar
+            if ub != INF:
+                assert ub >= brute_lambda(*it, W, H, q, Lbar)
+                items = guillotine_packing(sec, G, q)
+                t = SKU(TYPE_ID, *it[:3], d=q, n=q, rot=it[3])
+                assert validate_block(t, items, q, ub, W, H) == ub
+
+
+def test_guillotine_closes_real_case():
+    """Regression: a large DS-4 case that the guillotine construction solves exactly (upper = lower bound)."""
+    from bindim.block import guillotine, guillotine_ub
+    sec = section(480, 1240, 600, True, 6000, 5500)
+    G = guillotine(sec, 2880)
+    assert guillotine_ub(G, 247) == 2760 == lb_vol(sec, 480 * 1240 * 600, 247, 5700)[247]
