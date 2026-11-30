@@ -1,6 +1,7 @@
 #!/bin/bash
 # Algorithm 1 on Euler (PBS Pro), one subjob per chunk of item types.
 # Usage (from the repository root):  qsub -v DATASET=DS-4,NCHUNKS=200 -J 0-199 euler/run_algorithm1.pbs
+# Single chunk:                      qsub -v DATASET=DS-4,NCHUNKS=200,CHUNK=<i> euler/run_algorithm1.pbs
 #PBS -N algorithm1
 #PBS -q RouteQ
 #PBS -l select=1:ncpus=1:mem=16gb
@@ -14,6 +15,6 @@ export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
 python3 scripts/run_algorithm1.py \
     --data data \
     --dataset "$DATASET" \
-    --chunk "$PBS_ARRAY_INDEX" --nchunks "$NCHUNKS" \
+    --chunk "${PBS_ARRAY_INDEX:-$CHUNK}" --nchunks "$NCHUNKS" \
     --out "results/$DATASET" \
     --solver gurobi --threads 1
