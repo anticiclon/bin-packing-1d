@@ -1,0 +1,13 @@
+#!/bin/bash
+# Usage (from the repository root), after freezing the unfinished blocks of a dataset:
+#   python3 experiments/lp_bound/lp_window.py --results results/DS-2 --freeze results/lp_window/cases_DS-2.json
+#   qsub -v CASES=results/lp_window/cases_DS-2.json -J 0-<N-1> experiments/lp_bound/lp_window.pbs
+#PBS -N lp_window
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=8:mem=120gb
+#PBS -l walltime=48:00:00
+#PBS -j oe
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+python3 experiments/lp_bound/lp_window.py --cases "$CASES" --index "${PBS_ARRAY_INDEX:-$INDEX}" --threads 8
