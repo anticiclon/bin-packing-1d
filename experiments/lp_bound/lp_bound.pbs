@@ -1,0 +1,11 @@
+#!/bin/bash
+# Usage (from the repository root): qsub -J 0-<N-1> experiments/lp_bound/lp_bound.pbs
+#PBS -N lp_bound
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=8:mem=64gb
+#PBS -l walltime=24:00:00
+#PBS -j oe
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+python3 experiments/lp_bound/lp_bound.py --cases experiments/lp_bound/cases.csv --index "$PBS_ARRAY_INDEX" --threads 8

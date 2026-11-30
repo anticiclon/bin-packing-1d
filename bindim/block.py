@@ -216,20 +216,31 @@ class ModelResult:
     nrows: int = 0
 
 
-def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", threads=1, time_limit=None,
-                      use_mim=True, max_nnz=None) -> ModelResult:
-    """Builds and solves model (eq:blk_obj)-(eq:blk_dom) for Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L}."""
+@dataclass
+class BuiltModel:
+    """Data of model (eq:blk_obj)-(eq:blk_dom): status 'empty' (Lambda empty), 'infeasible' (no placement) or 'built'."""
+    status: str
+    Xbar: int = None
+    A_pts: object = None        # point constraints (eq:blk_overlap), rows covered by at least two placements
+    right: object = None        # p^X_k + delta^X_k
+    var: object = None          # placements: orientation index, p^X, p^Y, p^Z
+    d: object = None            # extents of the placements
+    nnz: int = 0
+
+
+def build_block_model(sec: Section, q: int, LB, UB, Lbar: int, use_mim=True, max_nnz=None) -> BuiltModel:
+    """Placements K and point constraints for Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L}."""
     hi = Lbar if UB == INF else min(int(UB) - 1, Lbar)
     S = sums(sec.DX, hi, q)
     Lam = S[S >= LB]
     if not len(Lam):
-        return ModelResult("empty")
+        return BuiltModel("empty")
     Xbar = int(Lam.max())
     # Every item of a block of length at most bar X has delta^X <= bar X, and the proofs of Lemmas 4.2 and 4.3 only
     # use the extents of the items of the block: both lemmas hold with O' replaced by O'(bar X).
     O = tuple(d for d in sec.O if d[0] <= Xbar)
     if not O:
-        return ModelResult("infeasible")
+        return BuiltModel("infeasible", Xbar)
     DX, DY, DZ = (sorted({d[a] for d in O}) for a in range(3))
     PX = sums(DX, Xbar, q - 1)
     tY = best_tau(sec.W, DY, q - 1) if use_mim else sec.W
@@ -242,7 +253,7 @@ def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", 
             g = np.array(np.meshgrid(px, MY[dy], MZ[dz], indexing="ij")).reshape(3, -1).T
             cols.append(np.column_stack([np.full(len(g), oi), g]))
     if not cols:
-        return ModelResult("infeasible")
+        return BuiltModel("infeasible", Xbar)
     var = np.vstack(cols); nv = len(var)
     d = np.array(O, dtype=np.int64)[var[:, 0]]
     GX = PX[PX < Xbar]
@@ -269,9 +280,20 @@ def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", 
     right = (var[:, 1] + d[:, 0]).astype(np.int64)            # p^X_k + delta^X_k
     from scipy.sparse import csr_matrix
     A_pts = csr_matrix((np.ones(len(rows)), (rows, colidx)), shape=(nrows, nv))
-    status, ell, chosen = _solve(A_pts, right, q, LB, Xbar, solver, threads, time_limit)
+    return BuiltModel("built", Xbar, A_pts, right, var, d, nnz)
+
+
+def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", threads=1, time_limit=None,
+                      use_mim=True, max_nnz=None) -> ModelResult:
+    """Builds and solves model (eq:blk_obj)-(eq:blk_dom) for Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L}."""
+    bm = build_block_model(sec, q, LB, UB, Lbar, use_mim, max_nnz)
+    if bm.status != "built":
+        return ModelResult(bm.status)
+    nv, nrows = len(bm.var), bm.A_pts.shape[0]
+    status, ell, chosen = _solve(bm.A_pts, bm.right, q, LB, bm.Xbar, solver, threads, time_limit)
     if status == "infeasible":
         return ModelResult("infeasible", nvars=nv, nrows=nrows)
+    var, d = bm.var, bm.d
     items = [PlacedItem(TYPE_ID, int(var[j, 1]), int(var[j, 2]), int(var[j, 3]), *map(int, d[j])) for j in chosen]
     return ModelResult("optimal", ell, items, nv, nrows)
 
