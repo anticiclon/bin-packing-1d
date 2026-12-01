@@ -2,6 +2,7 @@
 # Algorithm 1 on Euler (PBS Pro), one subjob per chunk of item types.
 # Usage (from the repository root):  qsub -v DATASET=DS-4,NCHUNKS=200 -J 0-199 euler/run_algorithm1.pbs
 # Single chunk:                      qsub -v DATASET=DS-4,NCHUNKS=200,CHUNK=<i> euler/run_algorithm1.pbs
+# More threads (and cpus):           qsub -l select=1:ncpus=8:mem=32gb -v DATASET=DS-4,NCHUNKS=200,CHUNK=<i>,THREADS=8 euler/run_algorithm1.pbs
 #PBS -N algorithm1
 #PBS -q RouteQ
 #PBS -l select=1:ncpus=1:mem=16gb
@@ -17,4 +18,4 @@ python3 scripts/run_algorithm1.py \
     --dataset "$DATASET" \
     --chunk "${PBS_ARRAY_INDEX:-$CHUNK}" --nchunks "$NCHUNKS" \
     --out "results/$DATASET" \
-    --solver gurobi --threads 1
+    --solver gurobi --threads "${THREADS:-1}"
