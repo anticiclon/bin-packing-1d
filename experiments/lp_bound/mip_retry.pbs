@@ -1,0 +1,13 @@
+#!/bin/bash
+# Usage (from the repository root), with a case file written by lp_window.py --freeze:
+#   qsub -v CASES=results/lp_window/cases_DS-4.json -J 0-110 experiments/lp_bound/mip_retry.pbs
+#   qsub -v CASES=results/lp_window/cases_DS-4.json,INDEX=77 experiments/lp_bound/mip_retry.pbs
+#PBS -N mip_retry
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=8:mem=32gb
+#PBS -l walltime=02:00:00
+#PBS -j oe
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+python3 experiments/lp_bound/mip_retry.py --cases "$CASES" --index "${PBS_ARRAY_INDEX:-$INDEX}" --threads 8 --time-limit 3600
