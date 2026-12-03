@@ -66,3 +66,20 @@ def test_record_unfinished(tmp_path):
         for b in bl:
             items = [PlacedItem("item", *u) for u in b["items"]]
             assert validate_block(t, items, b["q"], b["lam"], *sec) == b["lam"]
+
+
+def test_remove_unfinished(tmp_path):
+    """When an unfinished item type is completed, its rows disappear from the three files; others are kept."""
+    out, tag = str(tmp_path), "DS-X_0000of0001"
+    it1, it2 = (3, 5, 5, False), (2, 3, 4, True)
+    secs = [(8, 7), (11, 15), (4, 7)]
+    _, e1 = _failure(it1, 6, secs, 34, (8, 7), 4)
+    _, e2 = _failure(it2, 5, secs, 30, (11, 15), 3)
+    run.record_unfinished(out, tag, "DS-X", it1, 6, e1)
+    run.record_unfinished(out, tag, "DS-X", it2, 5, e2)
+    run.remove_unfinished(out, tag, it1)
+    assert {run._type_of(r) for r in _read(os.path.join(out, f"unfinished_{tag}.csv"))} == {it2}
+    assert {run._type_of(r) for r in _read(os.path.join(out, f"partial_{tag}.csv"))} == {it2}
+    with open(os.path.join(out, f"partial_blocks_{tag}.jsonl")) as f:
+        assert {tuple(json.loads(line)["type"]) for line in f} == {it2}
+    run.remove_unfinished(str(tmp_path / "empty"), tag, it1)          # no files: nothing to do

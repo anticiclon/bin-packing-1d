@@ -7,7 +7,7 @@ complete, so an interrupted run can simply be relaunched. Item types that cannot
 per model, size of the model, memory) are written to no result file; instead, the block that could not be computed is
 recorded in unfinished_<tag>.csv, the block lengths computed before it in partial_<tag>.csv, and the optimal blocks
 of its cross-section for smaller q in partial_blocks_<tag>.jsonl. A relaunch retries these item types and replaces
-their rows in the three files.
+their rows in the three files, or removes them when the item type is completed.
 
 Usage: python scripts/run_algorithm1.py --data data --dataset DS-4 --chunk 0 --nchunks 200 --out results
 """
@@ -50,6 +50,20 @@ def _replace_csv(path, fields, it, rows):
 
 def _bound(x):
     return "" if x is None else (-1 if x == INF else int(x))
+
+
+def remove_unfinished(out_dir, tag, it):
+    """Removes the rows of item type `it` from the three files of unfinished item types (when it is completed)."""
+    for name, fields in ((f"unfinished_{tag}.csv", UNFINISHED_FIELDS), (f"partial_{tag}.csv", FIELDS)):
+        path = os.path.join(out_dir, name)
+        if os.path.exists(path):
+            _replace_csv(path, fields, it, [])
+    path = os.path.join(out_dir, f"partial_blocks_{tag}.jsonl")
+    if os.path.exists(path):
+        with open(path) as f:
+            keep = [line for line in f if tuple(json.loads(line)["type"]) != it]
+        with open(path, "w") as f:
+            f.writelines(keep)
 
 
 def record_unfinished(out_dir, tag, dataset, it, qb, e):
@@ -159,6 +173,7 @@ def main():
             csv.DictWriter(f, FIELDS).writerows(out)
         if blocks_f is not None:
             blocks_f.flush()
+        remove_unfinished(a.out, tag, it)
         print(f"{tag}: {it} qbar={qb} done in {time.time() - t0:.1f} s", flush=True)
     print(f"{tag}: finished", flush=True)
 

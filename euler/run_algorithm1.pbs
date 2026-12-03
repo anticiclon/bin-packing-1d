@@ -3,6 +3,8 @@
 # Usage (from the repository root):  qsub -v DATASET=DS-4,NCHUNKS=200 -J 0-199 euler/run_algorithm1.pbs
 # Single chunk:                      qsub -v DATASET=DS-4,NCHUNKS=200,CHUNK=<i> euler/run_algorithm1.pbs
 # More threads (and cpus):           qsub -l select=1:ncpus=8:mem=32gb -v DATASET=DS-4,NCHUNKS=200,CHUNK=<i>,THREADS=8 euler/run_algorithm1.pbs
+# Listed chunks (one per line in a file; subjob i runs the chunk on line i + 1):
+#   qsub -v DATASET=DS-4,NCHUNKS=200,CHUNKLIST=<file> -J 0-<lines - 1> euler/run_algorithm1.pbs
 #PBS -N algorithm1
 #PBS -q RouteQ
 #PBS -l select=1:ncpus=1:mem=16gb
@@ -12,6 +14,12 @@
 cd "$PBS_O_WORKDIR"
 module load python/3.12.8 gurobi/12.0.3
 export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+
+if [ -n "$CHUNKLIST" ]; then
+    CHUNK=$(sed -n "$((PBS_ARRAY_INDEX + 1))p" "$CHUNKLIST")
+    [ -n "$CHUNK" ] || { echo "no chunk on line $((PBS_ARRAY_INDEX + 1)) of $CHUNKLIST"; exit 1; }
+    PBS_ARRAY_INDEX=""
+fi
 
 python3 scripts/run_algorithm1.py \
     --data data \
