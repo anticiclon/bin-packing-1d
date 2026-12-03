@@ -1,0 +1,13 @@
+#!/bin/bash
+# Usage (from the repository root):
+#   qsub -v DATASET=DS-4 experiments/periodicity/periodicity.pbs
+# The analysis is printed to periodicity.o<job id>.
+#PBS -N periodicity
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=1:mem=16gb
+#PBS -l walltime=06:00:00
+#PBS -j oe
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8
+python3 experiments/periodicity/periodicity.py --results "results/$DATASET" \
+    --cases "results/lp_window/cases_$DATASET.json" --retry results/mip_retry
