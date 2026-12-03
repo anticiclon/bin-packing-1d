@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 from bindim.block import INF, algorithm1, layered, lb_vol, section, sums
+from bindim.data import SKU
+from bindim.validate import validate_block
 from oracles import bigM_lambda, brute_lambda
 
 
@@ -79,6 +81,7 @@ def test_variants_and_solvers_agree():
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_cache=False)) == ref
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_guillotine=False)) == ref
         assert lams(algorithm1(it, qbar, secs, Lbar, solver="highs", use_concat=False)) == ref
+        assert lams(algorithm1(it, qbar, secs, Lbar, solver="gurobi", use_lp=False)) == ref
 
 
 def test_concatenation_bound():
@@ -100,14 +103,14 @@ def test_partial_results_on_failure(monkeypatch):
     from bindim.data import SKU
     from bindim.validate import validate_block
     rng = random.Random(13)
-    original = blk.solve_block_model
+    original = blk.decide_block
     tested = 0
     for _ in range(40):
         it = rand_type(rng, 2, 9)
         secs = list({(rng.randint(3, 16), rng.randint(3, 16)) for _ in range(3)})
         Lbar, qbar = rng.randint(12, 40), rng.randint(2, 8)
         calls = []
-        monkeypatch.setattr(blk, "solve_block_model", lambda *a, **k: calls.append(a) or original(*a, **k))
+        monkeypatch.setattr(blk, "decide_block", lambda *a, **k: calls.append(a) or original(*a, **k))
         ref = algorithm1(it, qbar, secs, Lbar, solver="gurobi")
         if len(calls) < 2:
             continue
@@ -119,7 +122,7 @@ def test_partial_results_on_failure(monkeypatch):
             if len(failed) == fail_at:
                 raise SolverIncomplete("test")
             return original(*a, **k)
-        monkeypatch.setattr(blk, "solve_block_model", fake)
+        monkeypatch.setattr(blk, "decide_block", fake)
         with pytest.raises(SolverIncomplete) as ei:
             algorithm1(it, qbar, secs, Lbar, solver="gurobi")
         sec, q, LB, UB = failed[-1][:4]
@@ -134,7 +137,7 @@ def test_partial_results_on_failure(monkeypatch):
                 if r.lam != INF:
                     assert validate_block(t, r.items, k, int(r.lam), W, H) == r.lam
         tested += 1
-    monkeypatch.setattr(blk, "solve_block_model", original)
+    monkeypatch.setattr(blk, "decide_block", original)
     assert tested >= 10
 
 
@@ -185,28 +188,68 @@ def test_symmetries_and_scaling():
         assert sc == [x * c if x != INF else INF for x in ref]
 
 
-def test_untrusted_solver_value(monkeypatch):
-    """If the solver reports a value above the occupied length of its own solution (as can happen with
-    numerical tolerances), the value is not accepted: the model is solved again for shorter lengths."""
+def test_untrusted_solver_answers(monkeypatch):
+    """A block reported by the solver is never accepted without validation: an overlapping set of placements is
+    rejected by the validator, and fewer distinct placements than q stop the computation."""
     import bindim.block as blk
-    real = blk._solve
-    calls = {"n": 0}
+    from bindim.block import SolverIncomplete
+    from bindim.validate import InvalidSolution
 
-    def faulty(*args, **kw):
-        status, ell, chosen = real(*args, **kw)
-        calls["n"] += 1
-        if status == "optimal" and calls["n"] % 2 == 1:
-            ell += 1                                  # inflated value on every other call
-        return status, ell, chosen
-    monkeypatch.setattr(blk, "_solve", faulty)
-    rng = random.Random(8)
-    for _ in range(25):
+    def overlapping(A_pts, nv, q, *a):
+        pair = list(A_pts.tocsr()[0].indices[:2])              # two placements covering a common grid point
+        rest = [j for j in range(nv) if j not in pair][:q - 2]
+        return "fits", pair + rest
+
+    def too_few(A_pts, nv, q, *a):
+        return "fits", [0] * q
+    rng = random.Random(9)
+    tested = 0
+    while tested < 10:
         it = rand_type(rng, 1, 4)
-        W, H, Lbar, qbar = rng.randint(1, 6), rng.randint(1, 6), rng.randint(3, 9), rng.randint(1, 4)
-        res = blk.algorithm1(it, qbar, [(W, H)], Lbar, solver="highs", use_bounds=False)
-        for q in range(1, qbar + 1):
-            assert res[(W, H)][q].lam == brute_lambda(*it, W, H, q, Lbar)
-    assert calls["n"] > 0
+        W, H, Lbar, qbar = rng.randint(2, 6), rng.randint(2, 6), rng.randint(4, 9), rng.randint(2, 4)
+        sec = blk.section(*it, W, H)
+        if sec is None:
+            continue
+        bm = blk.build_block_model(sec, qbar, 0, INF, Lbar)
+        if bm.status != "built" or bm.A_pts.shape[0] == 0 or len(bm.var) < qbar:
+            continue
+        for fake, exc in ((overlapping, InvalidSolution), (too_few, SolverIncomplete)):
+            monkeypatch.setattr(blk, "_decide", fake)
+            with pytest.raises(exc):
+                blk.algorithm1(it, qbar, [(W, H)], Lbar, solver="highs", use_bounds=False, use_lp=False)
+        tested += 1
+
+
+def test_decision_and_single_layer():
+    """decide_block agrees with the exhaustive optimum, with and without the linear relaxation, in particular when
+    bar X is below twice the smallest X-extent and every item is moved to x = 0 (single layer)."""
+    from bindim.block import build_block_model, decide_block
+    rng = random.Random(10)
+    single = tested = 0
+    while tested < 60:
+        it = rand_type(rng, 1, 5)
+        W, H, Lbar, q = rng.randint(2, 8), rng.randint(2, 8), rng.randint(4, 12), rng.randint(1, 5)
+        sec = section(*it, W, H)
+        if sec is None:
+            continue
+        UB = rng.randint(1, 2 * min(sec.DX) + 1) if rng.random() < 0.7 else INF
+        lam = brute_lambda(*it, W, H, q, Lbar)
+        bm = build_block_model(sec, q, 0, UB, Lbar)
+        for solver in ("highs", "gurobi"):
+            for use_lp in (True, False):
+                dr = decide_block(sec, q, 0, UB, Lbar, solver=solver, use_lp=use_lp)
+                if bm.status == "empty":
+                    assert dr.status == "empty"
+                else:
+                    assert (dr.status == "fits") == (lam <= bm.Xbar)
+                    if dr.status == "fits":
+                        t = SKU("item", *it[:3], d=q, n=q, rot=it[3])
+                        assert lam <= validate_block(t, dr.items, q, bm.Xbar, W, H) <= bm.Xbar
+        if bm.status == "built" and bm.Xbar < 2 * min(d[0] for d in sec.O if d[0] <= bm.Xbar):
+            assert set(bm.var[:, 1]) == {0}
+            single += 1
+        tested += 1
+    assert single >= 10
 
 
 def test_guillotine_construction():

@@ -328,7 +328,12 @@ def build_block_model(sec: Section, q: int, LB, UB, Lbar: int, use_mim=True, max
     if not O:
         return BuiltModel("infeasible", Xbar)
     DX, DY, DZ = (sorted({d[a] for d in O}) for a in range(3))
-    PX = sums(DX, Xbar, q - 1)
+    if Xbar < 2 * DX[0]:
+        # Single layer: two items of a block of length at most bar X overlap along X (delta^X + delta^X' > bar X),
+        # so their YZ projections are disjoint, and moving every item to x = 0 keeps a packing in the same length.
+        PX = np.zeros(1, dtype=np.int64)
+    else:
+        PX = sums(DX, Xbar, q - 1)
     tY = best_tau(sec.W, DY, q - 1) if use_mim else sec.W
     tZ = best_tau(sec.H, DZ, q - 1) if use_mim else sec.H
     MY, MZ = mim_sets(sec.W, DY, q - 1, tY), mim_sets(sec.H, DZ, q - 1, tZ)
@@ -433,6 +438,125 @@ def _solve(A_pts, right, q, LB, Xbar, solver, threads, time_limit):
     raise ValueError(f"unknown solver {solver}")
 
 
+@dataclass
+class Decision:
+    """Whether q items fit in length bar X = max Lambda: status 'fits' (items: q placements), 'no' or 'empty'."""
+    status: str
+    items: list = None
+    nvars: int = 0
+    by: str = ""                # 'build', 'lp' (dual bound of the linear relaxation) or 'mip'
+
+
+def decide_block(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", threads=1, time_limit=None,
+                 use_mim=True, max_nnz=None, use_lp=True) -> Decision:
+    """Decides whether q items fit in length bar X = max{x in Sigma_q(D^X): LB <= x < UB, x <= bar L}.
+
+    'empty': Lambda is empty. 'no': no packing of q items in length bar X, proved by the model having no placement,
+    by a dual bound of the linear relaxation below q, or by the solver. 'fits': q placements of the model, those
+    with the smallest right ends among the placements of a solution with at least q items (not yet validated)."""
+    bm = build_block_model(sec, q, LB, UB, Lbar, use_mim, max_nnz)
+    if bm.status == "empty":
+        return Decision("empty", by="build")
+    if bm.status == "infeasible":
+        return Decision("no", by="build")
+    nv = len(bm.var)
+    if use_lp and bm.A_pts.shape[0]:
+        bound = _lp_upper_bound(bm.A_pts, solver, threads)
+        if bound is not None and bound < q - 1e-6:
+            return Decision("no", nvars=nv, by="lp")
+    status, chosen = _decide(bm.A_pts, nv, q, solver, threads, time_limit)
+    if status == "no":
+        return Decision("no", nvars=nv, by="mip")
+    chosen = sorted(set(int(j) for j in chosen), key=lambda j: (int(bm.right[j]), j))
+    if len(chosen) < q:
+        raise SolverIncomplete(f"solver reported {q} items but returned {len(chosen)} placements")
+    chosen = chosen[:q]
+    var, d = bm.var, bm.d
+    items = [PlacedItem(TYPE_ID, int(var[j, 1]), int(var[j, 2]), int(var[j, 3]), *map(int, d[j])) for j in chosen]
+    return Decision("fits", items, nv, "mip")
+
+
+def _dual_bound(A, pi_raw):
+    """Upper bound on max sum xi s.t. A xi <= 1, 0 <= xi <= 1 from any duals: pi >= 0, mu = max(0, 1 - A^T pi)."""
+    best = INF
+    for sign in (1.0, -1.0):                           # independent of the sign convention of the duals
+        pi = np.maximum(sign * np.asarray(pi_raw, dtype=float), 0.0)
+        mu = np.maximum(1.0 - A.T @ pi, 0.0)
+        best = min(best, float(pi.sum() + mu.sum()))
+    return best
+
+
+def _lp_upper_bound(A_pts, solver, threads):
+    """Valid upper bound on the number of items (linear relaxation, barrier without crossover), or None."""
+    A = A_pts.tocsr()
+    nv = A.shape[1]
+    if solver == "gurobi":
+        import gurobipy as gp
+        from gurobipy import GRB
+        m = gp.Model()
+        m.Params.OutputFlag = 0
+        m.Params.Threads = threads
+        m.Params.Method = 2
+        m.Params.Crossover = 0
+        xi = m.addMVar(nv, lb=0.0, ub=1.0)
+        con = m.addConstr(A @ xi <= 1)
+        m.setObjective(xi.sum(), GRB.MAXIMIZE)
+        m.optimize()
+        if m.Status != GRB.OPTIMAL:
+            return None
+        return _dual_bound(A, con.Pi)
+    if solver == "highs":
+        from scipy.optimize import linprog
+        r = linprog(-np.ones(nv), A_ub=A, b_ub=np.ones(A.shape[0]), bounds=(0, 1), method="highs")
+        if r.status != 0:
+            return None
+        return _dual_bound(A, r.ineqlin.marginals)
+    raise ValueError(f"unknown solver {solver}")
+
+
+def _decide(A_pts, nv, q, solver, threads, time_limit):
+    """max sum xi s.t. A_pts xi <= 1, xi binary, stopped as soon as q items or a bound below q are reached.
+    Returns ('fits', placements of a solution with at least q items) or ('no', None)."""
+    if A_pts.shape[0] == 0:                            # no two placements overlap
+        return ("fits", list(range(nv))) if nv >= q else ("no", None)
+    if solver == "gurobi":
+        import gurobipy as gp
+        from gurobipy import GRB
+        m = gp.Model()
+        m.Params.OutputFlag = 0
+        m.Params.Threads = threads
+        m.Params.MIPGap = 0.0
+        m.Params.MIPGapAbs = 0.5            # integer objective: a gap below 1 proves optimality
+        m.Params.Method = 2                 # barrier at the root: the point relaxations are highly degenerate
+        m.Params.Crossover = 0
+        m.Params.BestObjStop = q
+        m.Params.BestBdStop = q - 0.5
+        if time_limit is not None:
+            m.Params.TimeLimit = time_limit
+        xi = m.addMVar(nv, vtype=GRB.BINARY)
+        m.addConstr(A_pts @ xi <= 1)
+        m.setObjective(xi.sum(), GRB.MAXIMIZE)
+        m.optimize()
+        if m.SolCount > 0 and m.ObjVal >= q - 0.5:
+            return "fits", [int(j) for j in np.nonzero(xi.X > 0.5)[0]]
+        if m.Status in (GRB.OPTIMAL, GRB.USER_OBJ_LIMIT) and m.ObjBound < q - 0.5 + 1e-9:
+            return "no", None
+        raise SolverIncomplete(f"Gurobi status {m.Status}")
+    if solver == "highs":
+        from scipy.optimize import Bounds, LinearConstraint, milp
+        opts = {"mip_rel_gap": 0.0}
+        if time_limit is not None:
+            opts["time_limit"] = time_limit
+        r = milp(-np.ones(nv), constraints=[LinearConstraint(A_pts, -np.inf, 1)], integrality=np.ones(nv),
+                 bounds=Bounds(np.zeros(nv), np.ones(nv)), options=opts)
+        if r.x is not None and -r.fun >= q - 0.5:
+            return "fits", [int(j) for j in np.nonzero(r.x > 0.5)[0]]
+        if r.status == 0:
+            return "no", None
+        raise SolverIncomplete(f"HiGHS status {r.status}: {r.message}")
+    raise ValueError(f"unknown solver {solver}")
+
+
 # --------------------------------------------------------------------------------------------- compaction
 
 def compact(items: list, axis: int) -> list:
@@ -479,12 +603,12 @@ def _certify(t: SKU, res: BlockResult, q: int, W: int, H: int):
 
 def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threads=1, time_limit=None,
                use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None, use_guillotine=True,
-               use_concat=True) -> dict:
+               use_concat=True, use_lp=True) -> dict:
     """Algorithm 1: lambda_s(q, W, H) and an optimal block for q = 1..qbar and every cross-section (W, H).
 
     Returns {(W, H): [None, BlockResult(q=1), ..., BlockResult(q=qbar)]}. The flags disable the bounds,
-    the meet-in-the-middle reduction, the reuse of equivalent cross-sections, the guillotine construction or the
-    concatenation of optimal blocks (used only for testing).
+    the meet-in-the-middle reduction, the reuse of equivalent cross-sections, the guillotine construction, the
+    concatenation of optimal blocks or the linear relaxation before the decision model (used only for testing).
 
     If an exception interrupts the computation (for example SolverIncomplete), it is re-raised with two attributes:
     `partial`, {(W, H): [BlockResult(q=1), ..., BlockResult(q=k)]} with the block lengths already computed, and
@@ -492,7 +616,7 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
     state = dict(out={}, W=None, H=None, res=None, q=0, LB=None, UB=None)
     try:
         return _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim,
-                           use_cache, log, max_nnz, use_guillotine, use_concat, state)
+                           use_cache, log, max_nnz, use_guillotine, use_concat, use_lp, state)
     except BaseException as e:
         out = state["out"]
         e.partial = {s: r[1:] for s, r in out.items()}
@@ -503,7 +627,7 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
 
 
 def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim, use_cache, log,
-                max_nnz, use_guillotine, use_concat, state) -> dict:
+                max_nnz, use_guillotine, use_concat, use_lp, state) -> dict:
     l, w, h, rot = item_type
     t = SKU(TYPE_ID, l, w, h, d=qbar, n=qbar, rot=rot)
     v = l * w * h
@@ -556,28 +680,29 @@ def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, us
                 if use_bounds and LB == UB:
                     r = BlockResult(UB, construct(), "bounds:" + src)
                 else:
-                    mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz)
-                    best, resolves = None, 0
-                    while mr.status == "optimal":
-                        occ = max(u.x + u.dx for u in mr.items)
-                        if occ == mr.length:
+                    # Decision version of the block model: does a packing of q items fit in bar X = max Lambda? If
+                    # not, lambda = UB (Proposition 4.2); if so, the validated block gives a new UB, and the next
+                    # bar X is the largest length of Lambda below it.
+                    best, nv, steps = None, 0, []
+                    while True:
+                        dr = decide_block(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz, use_lp)
+                        nv = max(nv, dr.nvars)
+                        if dr.status != "fits":
+                            steps.append(dr.status + ("-" + dr.by if dr.status == "no" else ""))
                             break
-                        if occ > mr.length or occ < LB:
-                            raise Inconsistency(f"q={q}, W={W}, H={H}: solver value {mr.length}, block of length {occ}, LB = {LB}")
-                        # The solver reported a value above the occupied length of its own solution, so its bound
-                        # is not trusted: the block is kept as an upper bound and the model is solved again for
-                        # shorter lengths, until it is infeasible (Proposition 4.2) or returns a tight solution.
-                        UB, best, resolves = occ, mr.items, resolves + 1
-                        mr = solve_block_model(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz)
-                    tag = "model" + ("+resolve" if resolves else "")
-                    if mr.status == "optimal":
-                        r = BlockResult(mr.length, mr.items, tag, nvars=mr.nvars)
-                    elif best is not None:
-                        r = BlockResult(UB, best, tag + ":" + mr.status, nvars=mr.nvars)
+                        occ = validate_block(t, dr.items, q, int(UB) if UB != INF else Lbar, W, H)
+                        if occ < LB or (UB != INF and occ >= UB):
+                            raise Inconsistency(f"q={q}, W={W}, H={H}: block of length {occ} with LB = {LB}, UB = {UB}")
+                        UB, best = occ, dr.items
+                        state.update(UB=UB)
+                        steps.append("fits")
+                    tag = "model:" + "/".join(steps)
+                    if best is not None:
+                        r = BlockResult(UB, best, tag, nvars=nv)
                     elif UB != INF:
-                        r = BlockResult(UB, construct(), "model:" + mr.status + ":" + src, nvars=mr.nvars)
+                        r = BlockResult(UB, construct(), tag + ":" + src, nvars=nv)
                     else:
-                        r = BlockResult(INF, None, "model:" + mr.status, nvars=mr.nvars)
+                        r = BlockResult(INF, None, tag, nvars=nv)
                 r.seconds = time.time() - t0
                 _certify(t, r, q, W, H)
                 if use_bounds and r.lam != INF and r.lam < LB:
