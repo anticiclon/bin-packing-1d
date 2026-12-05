@@ -26,6 +26,13 @@ class Inconsistency(RuntimeError):
     """A computed value contradicts a proven bound: indicates an error in the implementation."""
 
 
+try:                                                   # failures of a block model that the tolerant mode records
+    from gurobipy import GurobiError as _GurobiError
+    FAILURES = (SolverIncomplete, MemoryError, _GurobiError)
+except ImportError:                                    # HiGHS only
+    FAILURES = (SolverIncomplete, MemoryError)
+
+
 # --------------------------------------------------------------------------------------------- Sigma sets
 
 def sums(D, M, k=None) -> np.ndarray:
@@ -585,38 +592,86 @@ def concatenate(items1: list, items2: list, shift: int) -> list:
 
 @dataclass
 class BlockResult:
-    lam: object                  # lambda_s(q, W, H): integer, or INF (greater than bar L)
-    items: list = None           # optimal block (None if lam is INF)
+    lam: object                  # lambda_s(q, W, H): integer, or INF (greater than bar L); for an interval, the upper
+                                 # bound lambda^+, that is, the length of the packing `items` (INF if none is known)
+    items: list = None           # optimal block, or for an interval a packing of length lam; None if lam is INF or
+                                 # for a value taken from an earlier run whose block was not kept (method "seeded...")
     method: str = ""
     seconds: float = 0.0
     nvars: int = 0
+    lo: object = None            # None if lam is exact; otherwise a proven lower bound lambda^- < lam
+
+    @property
+    def lower(self):
+        """The exact value, or the lower bound lambda^- of an interval."""
+        return self.lam if self.lo is None else self.lo
 
 
 def _certify(t: SKU, res: BlockResult, q: int, W: int, H: int):
-    """Validates the optimal block and checks that its occupied length equals lambda."""
-    if res.lam == INF:
+    """Validates the block and checks that its occupied length equals lam (the exact value, or the upper bound of an
+    interval). Values of an earlier run without their block are not checked again (they were checked then)."""
+    if res.lam == INF or (res.items is None and "seeded" in res.method):
         return
     occ = validate_block(t, res.items, q, int(res.lam), W, H)
     if occ != res.lam:
         raise Inconsistency(f"q={q}, W={W}, H={H}: block of length {occ} but lambda = {res.lam}")
 
 
+def _interval(sec: Section, q: int, LB, UB, Lbar: int, items, method: str) -> BlockResult:
+    """Result for a block whose model is not solved, given LB <= lambda_s(q, W, H) and a packing of length UB (`items`,
+    None if UB is INF or the packing is not available). If Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L} is
+    empty, lambda = UB, or lambda > bar L if UB is INF (Proposition 4.2); otherwise lambda lies in [min Lambda, UB],
+    because lambda belongs to Sigma_q(D^X) (Lemma 4.2)."""
+    hi = Lbar if UB == INF else min(int(UB) - 1, Lbar)
+    S = sums(sec.DX, hi, q)
+    Lam = S[S >= LB]
+    if not len(Lam):
+        return BlockResult(UB, items, method + ":empty")
+    return BlockResult(UB, items, method, lo=int(Lam.min()))
+
+
+def _seeded(sec: Section, q: int, LB, UB, Lbar: int, s: BlockResult, construct) -> BlockResult:
+    """A value of an earlier run (exact, or an interval [s.lo, s.lam]) combined with the current bounds LB and UB (a
+    packing of length UB is built by `construct`)."""
+    if s.lam != INF and s.lam < LB:
+        raise Inconsistency(f"q={q}, W={sec.W}, H={sec.H}: value {s.lam} of an earlier run below LB = {LB}")
+    if s.lo is None:
+        if UB != INF and s.lam > UB:
+            raise Inconsistency(f"q={q}, W={sec.W}, H={sec.H}: value {s.lam} of an earlier run above UB = {UB}")
+        return BlockResult(s.lam, s.items, "seeded:" + s.method)
+    lo = max(s.lo, LB)
+    hi, items = (UB, construct()) if UB != INF and (s.lam == INF or UB <= s.lam) else (s.lam, s.items)
+    if hi != INF and lo > hi:
+        raise Inconsistency(f"q={q}, W={sec.W}, H={sec.H}: interval [{lo}, {hi}] of an earlier run is empty")
+    return _interval(sec, q, lo, hi, Lbar, items, "seeded:" + s.method)
+
+
 def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threads=1, time_limit=None,
                use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None, use_guillotine=True,
-               use_concat=True, use_lp=True) -> dict:
+               use_concat=True, use_lp=True, mode="exact", max_failures=1, seeds=None) -> dict:
     """Algorithm 1: lambda_s(q, W, H) and an optimal block for q = 1..qbar and every cross-section (W, H).
 
     Returns {(W, H): [None, BlockResult(q=1), ..., BlockResult(q=qbar)]}. The flags disable the bounds,
     the meet-in-the-middle reduction, the reuse of equivalent cross-sections, the guillotine construction, the
     concatenation of optimal blocks or the linear relaxation before the decision model (used only for testing).
 
-    If an exception interrupts the computation (for example SolverIncomplete), it is re-raised with two attributes:
-    `partial`, {(W, H): [BlockResult(q=1), ..., BlockResult(q=k)]} with the block lengths already computed, and
-    `case`, dict(W, H, q, LB, UB) of the block being computed (None if the failure happened outside a block)."""
+    mode = "exact": every value is exact. If an exception interrupts the computation (for example SolverIncomplete), it
+    is re-raised with two attributes: `partial`, {(W, H): [BlockResult(q=1), ..., BlockResult(q=k)]} with the block
+    lengths already computed, and `case`, dict(W, H, q, LB, UB) of the block being computed (None if the failure
+    happened outside a block).
+
+    mode = "tolerant": when the model of a block cannot be solved (SolverIncomplete, MemoryError, GurobiError), the
+    block gets an interval (BlockResult with lo set; see _interval) and the computation goes on; after max_failures
+    such blocks in a cross-section, its remaining blocks are computed without models. mode = "bounds": no model is
+    solved; a block whose bounds differ gets an interval (or an exact value if Lambda is empty). In both modes the
+    lower bound of an interval is used wherever an exact value would be used as a lower bound, and only known packings
+    are used as upper bounds. `seeds`, {(W, H): {q: BlockResult}}, gives values of an earlier run (exact or intervals,
+    possibly without their blocks), used instead of computing those blocks; a seeded interval counts as a failure."""
     state = dict(out={}, W=None, H=None, res=None, q=0, LB=None, UB=None)
     try:
         return _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim,
-                           use_cache, log, max_nnz, use_guillotine, use_concat, use_lp, state)
+                           use_cache, log, max_nnz, use_guillotine, use_concat, use_lp, state, mode, max_failures,
+                           seeds or {})
     except BaseException as e:
         out = state["out"]
         e.partial = {s: r[1:] for s, r in out.items()}
@@ -627,7 +682,11 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
 
 
 def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim, use_cache, log,
-                max_nnz, use_guillotine, use_concat, use_lp, state) -> dict:
+                max_nnz, use_guillotine, use_concat, use_lp, state, mode, max_failures, seeds) -> dict:
+    if mode not in ("exact", "tolerant", "bounds"):
+        raise ValueError(f"unknown mode {mode}")
+    if mode != "exact" and not use_bounds:
+        raise ValueError(f"mode {mode} needs the bounds")
     l, w, h, rot = item_type
     t = SKU(TYPE_ID, l, w, h, d=qbar, n=qbar, rot=rot)
     v = l * w * h
@@ -640,10 +699,14 @@ def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, us
             src = cache[sec.key]
             for q in range(1, qbar + 1):
                 r = src[q]
-                items = None if r.lam == INF else compact(compact(r.items, 1), 2)
-                res[q] = BlockResult(r.lam, items, "equivalent")
+                if r.items is None:
+                    res[q] = BlockResult(r.lam, None, "equivalent" if r.lam == INF else "equivalent:seeded", lo=r.lo)
+                else:
+                    res[q] = BlockResult(r.lam, compact(compact(r.items, 1), 2), "equivalent", lo=r.lo)
                 _certify(t, res[q], q, W, H)
         elif sec is not None:
+            seed = seeds.get((W, H), {})
+            failures = 0
             lay = layered(sec, qbar) if use_bounds else None
             lbv = lb_vol(sec, v, qbar, Lbar) if use_bounds else None
             G, G_tried = None, not use_guillotine
@@ -652,8 +715,8 @@ def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, us
                 state.update(q=q, LB=None, UB=None)
                 src = ""
                 if use_bounds:
-                    LB = max([lbv[q], res[q - 1].lam if q > 1 else 0] +
-                             [out[s][q].lam for s in done if s[0] >= W and s[1] >= H])
+                    LB = max([lbv[q], res[q - 1].lower if q > 1 else 0] +
+                             [out[s][q].lower for s in done if s[0] >= W and s[1] >= H])
                     if LB > Lbar:
                         for k in range(q, qbar + 1):
                             res[k] = BlockResult(INF, method="LB>Lbar")
@@ -667,9 +730,9 @@ def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, us
                         UB = guillotine_ub(G, q)
                         construct, src = (lambda q=q: guillotine_packing(sec, G, q)), "guillotine"
                     if LB < UB and use_concat:
-                        # optimal blocks of q1 and q - q1 items (both already computed) one after the other along X
+                        # known blocks of q1 and q - q1 items (both already computed) one after the other along X
                         c, q1 = min(((res[k].lam + res[q - k].lam, k) for k in range(1, q // 2 + 1)
-                                     if res[k].lam != INF and res[q - k].lam != INF), default=(INF, None))
+                                     if res[k].items is not None and res[q - k].items is not None), default=(INF, None))
                         if c < UB and c <= Lbar:
                             UB = c
                             construct = lambda q=q, q1=q1: concatenate(res[q1].items, res[q - q1].items, res[q1].lam)
@@ -677,40 +740,58 @@ def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, us
                 else:
                     LB, UB = 0, INF
                 state.update(LB=LB, UB=UB)
-                if use_bounds and LB == UB:
+                if q in seed:
+                    r = _seeded(sec, q, LB, UB, Lbar, seed[q], construct)
+                    failures += r.lo is not None
+                elif use_bounds and LB == UB:
                     r = BlockResult(UB, construct(), "bounds:" + src)
+                elif mode == "bounds" or (mode == "tolerant" and failures >= max_failures):
+                    r = _interval(sec, q, LB, UB, Lbar, construct() if UB != INF else None, "nomodel:" + src)
                 else:
                     # Decision version of the block model: does a packing of q items fit in bar X = max Lambda? If
                     # not, lambda = UB (Proposition 4.2); if so, the validated block gives a new UB, and the next
                     # bar X is the largest length of Lambda below it.
                     best, nv, steps = None, 0, []
-                    while True:
-                        dr = decide_block(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz, use_lp)
-                        nv = max(nv, dr.nvars)
-                        if dr.status != "fits":
-                            steps.append(dr.status + ("-" + dr.by if dr.status == "no" else ""))
-                            break
-                        occ = validate_block(t, dr.items, q, int(UB) if UB != INF else Lbar, W, H)
-                        if occ < LB or (UB != INF and occ >= UB):
-                            raise Inconsistency(f"q={q}, W={W}, H={H}: block of length {occ} with LB = {LB}, UB = {UB}")
-                        UB, best = occ, dr.items
-                        state.update(UB=UB)
-                        steps.append("fits")
-                    tag = "model:" + "/".join(steps)
-                    if best is not None:
-                        r = BlockResult(UB, best, tag, nvars=nv)
-                    elif UB != INF:
-                        r = BlockResult(UB, construct(), tag + ":" + src, nvars=nv)
+                    try:
+                        while True:
+                            dr = decide_block(sec, q, LB, UB, Lbar, solver, threads, time_limit, use_mim, max_nnz,
+                                              use_lp)
+                            nv = max(nv, dr.nvars)
+                            if dr.status != "fits":
+                                steps.append(dr.status + ("-" + dr.by if dr.status == "no" else ""))
+                                break
+                            occ = validate_block(t, dr.items, q, int(UB) if UB != INF else Lbar, W, H)
+                            if occ < LB or (UB != INF and occ >= UB):
+                                raise Inconsistency(f"q={q}, W={W}, H={H}: block of length {occ} with LB = {LB}, "
+                                                    f"UB = {UB}")
+                            UB, best = occ, dr.items
+                            state.update(UB=UB)
+                            steps.append("fits")
+                    except FAILURES as e:
+                        if mode != "tolerant":
+                            raise
+                        failures += 1
+                        items = best if best is not None else (construct() if UB != INF else None)
+                        r = _interval(sec, q, LB, UB, Lbar, items,
+                                      "failed:" + type(e).__name__ + ("" if best is not None else ":" + src))
+                        r.nvars = nv
                     else:
-                        r = BlockResult(INF, None, tag, nvars=nv)
+                        tag = "model:" + "/".join(steps)
+                        if best is not None:
+                            r = BlockResult(UB, best, tag, nvars=nv)
+                        elif UB != INF:
+                            r = BlockResult(UB, construct(), tag + ":" + src, nvars=nv)
+                        else:
+                            r = BlockResult(INF, None, tag, nvars=nv)
                 r.seconds = time.time() - t0
                 _certify(t, r, q, W, H)
                 if use_bounds and r.lam != INF and r.lam < LB:
                     raise Inconsistency(f"q={q}, W={W}, H={H}: lambda = {r.lam} < LB = {LB}")
                 res[q] = r
                 if log is not None:
-                    log(dict(type=item_type, W=W, H=H, q=q, lam=r.lam, method=r.method, seconds=round(r.seconds, 3), nvars=r.nvars))
-                if use_bounds and r.lam == INF:
+                    log(dict(type=item_type, W=W, H=H, q=q, lam=r.lam, lo=r.lo, method=r.method,
+                             seconds=round(r.seconds, 3), nvars=r.nvars))
+                if use_bounds and r.lam == INF and r.lo is None:
                     for k in range(q + 1, qbar + 1):
                         res[k] = BlockResult(INF, method="monotone")
                     break

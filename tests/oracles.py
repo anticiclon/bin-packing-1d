@@ -174,3 +174,124 @@ def oracle_3d(inst):
     m.optimize()
     assert m.Status == GRB.OPTIMAL, m.Status
     return int(round(m.ObjVal))
+
+
+# ------------------------------------------------------------------ constructive heuristics and lower bound
+# Written directly from the working document on the heuristics (Sections 3 and 4), without the data structures of
+# bindim.heuristics and bindim.lower_bound. X is a dict {(sku id, q, bin type id): length} with the finite values of
+# the upper (heuristics) or lower (bound) block lengths.
+
+def naive_heuristic(inst, X, order, rule, opening):
+    """Algorithm 2 with a scan over all open bins; returns [(bin type id, [(sku id, q), ...]), ...]."""
+    from fractions import Fraction
+    types = list(inst.bin_types)
+    per_sku = []
+    for s in inst.skus:
+        nh = max(q for q in range(1, s.nbar + 1) if any((s.id, q, t.id) in X for t in types))
+        sizes = [nh] * (s.d // nh) + ([s.d % nh] if s.d % nh else [])
+        per_sku.append([(s.id, q) for q in sizes])
+
+    def rel(g):
+        return min(Fraction(X[(g[0], g[1], t.id)], t.L) for t in types if (g[0], g[1], t.id) in X)
+
+    seq = [g for gs in per_sku for g in gs]
+    if order == "decreasing":
+        seq = sorted(seq, key=lambda g: -rel(g))
+    elif order == "interleaved":
+        sk = sorted(range(len(per_sku)), key=lambda i: -rel(per_sku[i][0]))
+        seq, r = [], 0
+        while any(r < len(per_sku[i]) for i in sk):
+            seq += [per_sku[i][r] for i in sk if r < len(per_sku[i])]
+            r += 1
+    bins = []                                                     # [type index, [groups]]
+
+    def residual(b):
+        return types[b[0]].L - sum(X[(s, q, types[b[0]].id)] for s, q in b[1])
+
+    def eligible(b, g):
+        key = (g[0], g[1], types[b[0]].id)
+        return key in X and X[key] <= residual(b) and len(b[1]) < inst.m and all(s != g[0] for s, _ in b[1])
+
+    def open_bin(g):
+        cand = [k for k, t in enumerate(types) if (g[0], g[1], t.id) in X]
+        sign = 1 if opening == "cheapest" else -1
+        bins.append([min(cand, key=lambda k: (sign * types[k].V, k)), [g]])
+
+    for g in seq:
+        if rule == "next_fit":
+            if bins and eligible(bins[-1], g):
+                bins[-1][1].append(g)
+            else:
+                open_bin(g)
+        elif rule == "first_fit":
+            for b in bins:
+                if eligible(b, g):
+                    b[1].append(g)
+                    break
+            else:
+                open_bin(g)
+        else:
+            cand = [(residual(b) - X[(g[0], g[1], types[b[0]].id)], j) for j, b in enumerate(bins) if eligible(b, g)]
+            if cand:
+                bins[min(cand)[1]][1].append(g)
+            else:
+                open_bin(g)
+    out = []
+    for k0, gs in bins:
+        ok = [k for k, t in enumerate(types)
+              if all((s, q, t.id) in X for s, q in gs) and sum(X[(s, q, t.id)] for s, q in gs) <= t.L]
+        k = min(ok, key=lambda k: (types[k].V, k))
+        assert types[k].V <= types[k0].V
+        out.append((types[k].id, list(gs)))
+    return out
+
+
+def exact_prices(inst, X, alpha):
+    """pi_s(alpha) of equation (2) in exact rational arithmetic; alpha is {bin type id: float}."""
+    from fractions import Fraction
+    out = {}
+    for s in inst.skus:
+        out[s.id] = min(Fraction(t.V) * (Fraction(alpha[t.id]) * Fraction(X[(s.id, q, t.id)], t.L)
+                                         + (1 - Fraction(alpha[t.id])) / inst.m) / q
+                        for q in range(1, s.nbar + 1) for t in inst.bin_types if (s.id, q, t.id) in X)
+    return out
+
+
+def patterns(inst, X, t):
+    """All patterns of type t: tuples of (sku id, q) with distinct SKUs, at most m groups, total length <= L_t."""
+    S = list(inst.skus)
+    out = []
+
+    def rec(i, cur, length):
+        if i == len(S):
+            if cur:
+                out.append(tuple(cur))
+            return
+        rec(i + 1, cur, length)
+        if len(cur) < inst.m:
+            for q in range(1, S[i].nbar + 1):
+                key = (S[i].id, q, t.id)
+                if key in X and length + X[key] <= t.L:
+                    rec(i + 1, cur + [(S[i].id, q)], length + X[key])
+    rec(0, [], 0)
+    return out
+
+
+def pattern_lp(inst, X):
+    """Optimal value of the linear relaxation of the set covering formulation whose columns are the patterns."""
+    import numpy as np
+    from scipy.optimize import linprog
+    cols, cost = [], []
+    ids = [s.id for s in inst.skus]
+    for t in inst.bin_types:
+        for p in patterns(inst, X, t):
+            col = [0] * len(ids)
+            for s, q in p:
+                col[ids.index(s)] = q
+            cols.append(col)
+            cost.append(t.V)
+    A = np.array(cols, dtype=float).T
+    res = linprog(cost, A_ub=-A, b_ub=-np.array([s.d for s in inst.skus], dtype=float), bounds=(0, None),
+                  method="highs")
+    assert res.status == 0
+    return res.fun

@@ -5,6 +5,8 @@
 # More threads (and cpus):           qsub -l select=1:ncpus=8:mem=32gb -v DATASET=DS-4,NCHUNKS=200,CHUNK=<i>,THREADS=8 euler/run_algorithm1.pbs
 # Listed chunks (one per line in a file; subjob i runs the chunk on line i + 1):
 #   qsub -v DATASET=DS-4,NCHUNKS=200,CHUNKLIST=<file> -J 0-<lines - 1> euler/run_algorithm1.pbs
+# Optional: MODE=exact|tolerant|bounds (default exact), TIMELIMIT=<seconds per block model>, MAXFAIL=<failed blocks per
+# cross-section before its remaining blocks skip the models in the tolerant mode> (default 1).
 #PBS -N algorithm1
 #PBS -q RouteQ
 #PBS -l select=1:ncpus=1:mem=16gb
@@ -26,4 +28,5 @@ python3 scripts/run_algorithm1.py \
     --dataset "$DATASET" \
     --chunk "${PBS_ARRAY_INDEX:-$CHUNK}" --nchunks "$NCHUNKS" \
     --out "results/$DATASET" \
-    --solver gurobi --threads "${THREADS:-1}"
+    --solver gurobi --threads "${THREADS:-1}" \
+    --mode "${MODE:-exact}" --max-failures "${MAXFAIL:-1}" ${TIMELIMIT:+--time-limit "$TIMELIMIT"}

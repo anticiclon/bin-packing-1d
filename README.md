@@ -11,11 +11,16 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `bindim/validate.py` | independent validator of solutions and blocks | Section 3 |
 | `bindim/block.py` | block lengths λ_s(q, W, H): bounds (layers and 3D guillotine construction), 0-1 model, Algorithm 1 | Sections 4.2–4.3 |
 | `bindim/milp1d.py` | X\*\_{s,q,t}, z^UB, \|J_t\|, MILP, reconstruction in 3D | Section 4.4, Section 5 |
+| `bindim/lengths.py` | bounds λ^-_s ≤ λ_s ≤ λ^+_s, lower and upper block lengths X^-, X^+ | heuristics, Section 2 |
+| `bindim/heuristics.py` | the eighteen constructive heuristics (Algorithm 2) and their independent check | heuristics, Section 3 |
+| `bindim/lower_bound.py` | lower bound from two-resource prices, scaled by the largest pattern price | heuristics, Section 4 |
 | `tests/` | test suite and independent oracles (`oracles.py`) | |
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |
 | `scripts/combine.py` | merges the chunks and checks completeness | |
 | `scripts/check_variants.py` | real-scale cross-check of Algorithm 1 on a sample of item types | |
+| `scripts/run_heuristics.py` | heuristics and lower bound on a dataset | heuristics, Section 5 |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
+| `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
 | `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
 
 ## Guarantees
@@ -28,6 +33,21 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 - The MILP solution is checked against Definition 4.4, converted into a three-dimensional solution and
   validated; its cost must equal the MILP cost.
 
+## Heuristics and lower bound
+
+`scripts/run_heuristics.py` reads the block lengths from the files of `run_algorithm1.py` (column `lam`) and, for the
+block lengths that are not known exactly, from files with columns `l, w, h, rot, W, H, q, lo, hi` (bounds; −1 stands
+for a value above the largest bin length). It writes the bound with the lower and with the upper block lengths
+(`bound_<DS>.csv`) and one row per heuristic (`heuristics_<DS>.csv`). Every solution is checked against
+Definition 4.4 with the upper block lengths, and `--check3d K` rebuilds K random bins of each solution in three
+dimensions and validates them. The bound is a valid lower bound in exact arithmetic: the floating-point prices are
+reduced by safety factors that exceed the rounding errors (see the docstring of `bindim/lower_bound.py`).
+
+```bash
+qsub -v DATASET=DS-4 euler/run_heuristics.pbs                       # all chunk files of results/DS-4
+qsub -v DATASET=DS-4,INTERVALS='results/DS-4/intervals_*.csv' euler/run_heuristics.pbs
+```
+
 ## Tests
 
 ```bash
@@ -39,7 +59,10 @@ with itself without bounds, without the meet-in-the-middle reduction and without
 cross-sections, and with HiGHS. It checks the properties proven in the paper (monotonicity, Lemma 4.2,
 bounds, symmetries, scaling). The MILP is compared with dynamic programming over the demands, and the whole
 decomposition with a direct three-dimensional MILP (Theorem 4.1). The validator is tested on deliberately
-invalid solutions. The tests use small models, within the limits of the restricted Gurobi license.
+invalid solutions. The eighteen heuristics are compared, bin by bin, with a direct implementation that scans all
+open bins; the prices are compared with exact rational arithmetic, their admissibility is checked on all patterns,
+the largest pattern price with enumeration, and the bound with the optimum and with the linear relaxation of the
+pattern formulation. The tests use small models, within the limits of the restricted Gurobi license.
 
 ## Euler
 
@@ -60,6 +83,21 @@ A subjob that is cut (for example, by the walltime) is relaunched with the same 
 per complete item type, and incomplete item types are recomputed. `blocks_*.jsonl` (with `--save-blocks`)
 may then contain repeated entries for a recomputed item type, all valid. If an item type does not finish
 within the walltime, relaunch its chunk with more cores and `--threads`.
+
+Item types that remain unfinished can be completed with intervals instead of exact values. With `MODE=tolerant`, a
+block whose model is not solved within the limits gets an interval and the item type goes on; after `MAXFAIL` (default
+1) such blocks in a cross-section, its remaining blocks are computed from the bounds only. With `MODE=bounds`, no model
+is solved. Both modes reuse the values recorded in `unfinished_*`, `partial_*` and `partial_blocks_*` (the block that
+failed keeps its interval [LB, UB] and is not attempted again), write the exact values to `lambda_<tag>.csv` and the
+intervals to `intervals_<tag>.csv` (columns `lo`, `hi`, with −1 for a value above the largest bin length), and an
+interval [lo, hi] always contains λ: `lo` is the smallest normal length not below the proven lower bound (Lemma 4.2)
+and `hi` the length of a validated packing. `combine.py` merges both kinds of files.
+
+```bash
+awk 'FNR == 2 {print FILENAME}' results/DS-4/unfinished_*.csv | sed -E 's/.*DS-4_0*([0-9]+)of0200.csv/\1/' > tolerant_DS-4.txt
+N=$(wc -l < tolerant_DS-4.txt)
+qsub -v DATASET=DS-4,NCHUNKS=200,CHUNKLIST=tolerant_DS-4.txt,MODE=tolerant,TIMELIMIT=3600 -J 0-$((N-1)) euler/run_algorithm1.pbs
+```
 
 Output `results/<DS>/lambda_<DS>.csv`: one row per item type (`l, w, h, rot`, in 0.01 cm), cross-section
 (`W, H`) and `q`; `lam` is λ_s(q, W, H) in 0.01 cm, or −1 if it exceeds the largest bin length; `method`

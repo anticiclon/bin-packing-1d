@@ -1,0 +1,30 @@
+#!/bin/bash
+# Constructive heuristics and lower bound on Euler (PBS Pro), from the repository root.
+# Usage: qsub -v DATASET=DS-4 euler/run_heuristics.pbs
+# Optional variables:
+#   LENGTHS    pattern of the files with exact block lengths (default: results/$DATASET/lambda_${DATASET}_*of*.csv)
+#   INTERVALS  pattern of the files with bounds (columns lo, hi) for the block lengths not known exactly
+#              (default: results/$DATASET/intervals_${DATASET}_*of*.csv if there is any)
+#   CHECK3D    random bins of each solution checked in three dimensions (default 20)
+#PBS -N heuristics
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=1:mem=16gb
+#PBS -l walltime=48:00:00
+#PBS -j oe
+
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+
+EXTRA=()
+if [ -z "$INTERVALS" ] && compgen -G "results/$DATASET/intervals_${DATASET}_*of*.csv" > /dev/null; then
+    INTERVALS="results/$DATASET/intervals_${DATASET}_*of*.csv"
+fi
+if [ -n "$INTERVALS" ]; then EXTRA=(--intervals "$INTERVALS"); fi
+python3 scripts/run_heuristics.py \
+    --data data \
+    --dataset "$DATASET" \
+    --lengths "${LENGTHS:-results/$DATASET/lambda_${DATASET}_*of*.csv}" \
+    "${EXTRA[@]}" \
+    --out "results/$DATASET/heuristics" \
+    --check3d "${CHECK3D:-20}" --solver gurobi --save-solutions
