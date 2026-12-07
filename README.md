@@ -23,6 +23,11 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
 | `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
 
+A bin type has a length `L` along its front opening (axis X), a depth `W` (axis Y) and a height `H` (axis Z).
+In the code and in the result files, `W` is the depth, written D in the paper, so the cross-sections are
+`(W, H)` and λ_s(q, W, H) is λ_s(q, D, H) of the paper; likewise, the sets of extents Δ^X, Δ^Y, Δ^Z of the
+paper are `DX`, `DY`, `DZ`, and D\* is `Wstar`.
+
 ## Guarantees
 
 - All geometry uses integers (0.01 cm), so there are no rounding errors.

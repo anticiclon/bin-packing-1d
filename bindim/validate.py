@@ -2,7 +2,8 @@
 
 It is written directly from the definitions of Section 3 and deliberately shares no code with the
 solution methods (in particular, it does not use `data.orientations`). Every solution or block produced
-by the methods is checked here before it is accepted.
+by the methods is checked here before it is accepted. A bin is the box [0,L] x [0,W] x [0,H], where W is
+its depth (D in the paper).
 """
 from .data import Instance, PackedBin, PlacedItem, SKU
 

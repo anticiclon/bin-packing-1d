@@ -150,7 +150,7 @@ def test_seeds_from_unfinished_run(monkeypatch, tmp_path):
 
 
 def test_interval_of_unsolved_block():
-    """Item 3 x 4 x 5 without rotation in a 10 x 10 cross-section: D^X = {3, 4}, Sigma_2 = {0, 3, 4, 6, 7, 8}."""
+    """Item 3 x 4 x 5 without rotation in a 10 x 10 cross-section: Delta^X = {3, 4}, Sigma_2 = {0, 3, 4, 6, 7, 8}."""
     sec = blk.section(3, 4, 5, False, 10, 10)
     assert sec.DX == (3, 4)
     r = blk._interval(sec, 2, 5, 8, 40, None, "x")

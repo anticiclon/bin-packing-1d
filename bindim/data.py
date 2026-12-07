@@ -50,9 +50,9 @@ class SKU:
 @dataclass(frozen=True)
 class BinType:
     id: str
-    L: int
-    W: int
-    H: int
+    L: int          # length L_t, along the front opening (axis X)
+    W: int          # depth (D_t in the paper; axis Y)
+    H: int          # height H_t (axis Z)
 
     @property
     def V(self) -> int:
@@ -105,7 +105,8 @@ def orientations(l: int, w: int, h: int, rot: bool) -> tuple:
 
 
 def catalog(dataset: str) -> tuple:
-    """Bin types of the datasets: all combinations of the lengths (X), widths (Y) and heights (Z), in cm."""
+    """Bin types of the datasets: all combinations of the lengths (X, along the front opening), depths (Y)
+    and heights (Z), in cm. The depth is the field W of BinType (D_t in the paper)."""
     if dataset in ("DS-1", "DS-2"):
         Ls, Ws, Hs = (57, 76, 115), (70, 100), (50, 70, 100, 150, 200)
     elif dataset in ("DS-3", "DS-4"):

@@ -1,7 +1,9 @@
 """Block problem (Sections 4.2 and 4.3): exact block lengths lambda_s(q, W, H) and optimal blocks.
 
-Notation follows the paper: O' (orientations that fit in the cross-section), D^X, D^Y, D^Z, Sigma_k(D),
-W*, H*, c(theta), g(k), LB^vol(q), M^Y, M^Z, K, G, Lambda, bar X, LB, UB, bar L.
+Notation follows the paper, except that W denotes the bin depth (D in the paper), so that a cross-section is
+written W x H and W* (field Wstar) is D*, and that the sets of extents Delta^X, Delta^Y, Delta^Z are DX, DY, DZ.
+Other notation: O' (orientations that fit in the cross-section), Sigma_k, H*, c(theta), g(k), LB^vol(q),
+M^Y, M^Z, K, G, Lambda, bar X, LB, UB, bar L.
 Lengths are integers (0.01 cm); INF stands for any value greater than bar L.
 """
 import dataclasses
@@ -64,7 +66,7 @@ def sums(D, M, k=None) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Section:
-    """Data of a cross-section W x H for an item type: O', D^X, D^Y, D^Z, W*, H*."""
+    """Data of a cross-section W x H (depth x height) for an item type: O', Delta^X, Delta^Y, Delta^Z, W*, H*."""
     W: int
     H: int
     O: tuple
@@ -178,7 +180,7 @@ def layered_packing(sec: Section, lay: Layered, q: int) -> list:
 
 
 def lb_vol(sec: Section, v: int, qmax: int, Lbar: int) -> list:
-    """LB^vol(q) = min{x in Sigma_inf(D^X): x W* H* >= q v} for q = 0..qmax (INF if greater than bar L)."""
+    """LB^vol(q) = min{x in Sigma_inf(Delta^X): x W* H* >= q v} for q = 0..qmax (INF if greater than bar L)."""
     NX = sums(sec.DX, Lbar)
     area = sec.Wstar * sec.Hstar
     out = [0]
@@ -311,10 +313,10 @@ class ModelResult:
 
 @dataclass
 class BuiltModel:
-    """Data of model (eq:blk_obj)-(eq:blk_dom): status 'empty' (Lambda empty), 'infeasible' (no placement) or 'built'."""
+    """Data of model (eq:dec_obj)-(eq:dec_dom): status 'empty' (Lambda empty), 'infeasible' (no placement) or 'built'."""
     status: str
     Xbar: int = None
-    A_pts: object = None        # point constraints (eq:blk_overlap), rows covered by at least two placements
+    A_pts: object = None        # point constraints (eq:dec_overlap), rows covered by at least two placements
     right: object = None        # p^X_k + delta^X_k
     var: object = None          # placements: orientation index, p^X, p^Y, p^Z
     d: object = None            # extents of the placements
@@ -322,7 +324,7 @@ class BuiltModel:
 
 
 def build_block_model(sec: Section, q: int, LB, UB, Lbar: int, use_mim=True, max_nnz=None) -> BuiltModel:
-    """Placements K and point constraints for Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L}."""
+    """Placements K and point constraints for Lambda = {x in Sigma_q(Delta^X): LB <= x < UB, x <= bar L}."""
     hi = Lbar if UB == INF else min(int(UB) - 1, Lbar)
     S = sums(sec.DX, hi, q)
     Lam = S[S >= LB]
@@ -383,7 +385,8 @@ def build_block_model(sec: Section, q: int, LB, UB, Lbar: int, use_mim=True, max
 
 def solve_block_model(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", threads=1, time_limit=None,
                       use_mim=True, max_nnz=None) -> ModelResult:
-    """Builds and solves model (eq:blk_obj)-(eq:blk_dom) for Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L}."""
+    """Builds and solves model (eq:dec_obj)-(eq:dec_dom) for
+    Lambda = {x in Sigma_q(Delta^X): LB <= x < UB, x <= bar L}."""
     bm = build_block_model(sec, q, LB, UB, Lbar, use_mim, max_nnz)
     if bm.status != "built":
         return ModelResult(bm.status)
@@ -456,7 +459,7 @@ class Decision:
 
 def decide_block(sec: Section, q: int, LB, UB, Lbar: int, solver="gurobi", threads=1, time_limit=None,
                  use_mim=True, max_nnz=None, use_lp=True) -> Decision:
-    """Decides whether q items fit in length bar X = max{x in Sigma_q(D^X): LB <= x < UB, x <= bar L}.
+    """Decides whether q items fit in length bar X = max{x in Sigma_q(Delta^X): LB <= x < UB, x <= bar L}.
 
     'empty': Lambda is empty. 'no': no packing of q items in length bar X, proved by the model having no placement,
     by a dual bound of the linear relaxation below q, or by the solver. 'fits': q placements of the model, those
@@ -619,9 +622,9 @@ def _certify(t: SKU, res: BlockResult, q: int, W: int, H: int):
 
 def _interval(sec: Section, q: int, LB, UB, Lbar: int, items, method: str) -> BlockResult:
     """Result for a block whose model is not solved, given LB <= lambda_s(q, W, H) and a packing of length UB (`items`,
-    None if UB is INF or the packing is not available). If Lambda = {x in Sigma_q(D^X): LB <= x < UB, x <= bar L} is
-    empty, lambda = UB, or lambda > bar L if UB is INF (Proposition 4.2); otherwise lambda lies in [min Lambda, UB],
-    because lambda belongs to Sigma_q(D^X) (Lemma 4.2)."""
+    None if UB is INF or the packing is not available). If Lambda = {x in Sigma_q(Delta^X): LB <= x < UB,
+    x <= bar L} is empty, lambda = UB, or lambda > bar L if UB is INF (Proposition 4.3); otherwise lambda lies in
+    [min Lambda, UB], because lambda belongs to Sigma_q(Delta^X) (Lemma 4.2)."""
     hi = Lbar if UB == INF else min(int(UB) - 1, Lbar)
     S = sums(sec.DX, hi, q)
     Lam = S[S >= LB]
@@ -749,7 +752,7 @@ def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, us
                     r = _interval(sec, q, LB, UB, Lbar, construct() if UB != INF else None, "nomodel:" + src)
                 else:
                     # Decision version of the block model: does a packing of q items fit in bar X = max Lambda? If
-                    # not, lambda = UB (Proposition 4.2); if so, the validated block gives a new UB, and the next
+                    # not, lambda = UB (Proposition 4.3); if so, the validated block gives a new UB, and the next
                     # bar X is the largest length of Lambda below it.
                     best, nv, steps = None, 0, []
                     try:

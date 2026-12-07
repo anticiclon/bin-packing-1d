@@ -1,12 +1,12 @@
 """Lower and upper block lengths (Section 2 of the working document on the heuristics).
 
-For every item type, cross-section (W, H) of the bin types and q = 1..qmax, where qmax is the largest bar n_s
-among the SKUs of that item type, bounds lambda^-_s(q, W, H) <= lambda_s(q, W, H) <= lambda^+_s(q, W, H) are
-stored; both are equal to lambda_s(q, W, H) when it is known. Replacing lambda_s by these bounds in (3) of the
-draft gives the lower and upper block lengths X^-_{s,q,t} and X^+_{s,q,t}: the bound if it does not exceed L_t,
-INF otherwise. Both bounds are made nondecreasing in q (X^+ by the smallest value over q' >= q, X^- by the largest
-value over q' <= q), and the data are checked for consistency: lower <= upper everywhere, positive values, and
-exact values for q = 1.
+For every item type, cross-section (W, H) of the bin types (depth W, D in the paper) and q = 1..qmax, where qmax
+is the largest bar n_s among the SKUs of that item type, bounds
+lambda^-_s(q, W, H) <= lambda_s(q, W, H) <= lambda^+_s(q, W, H) are stored; both are equal to lambda_s(q, W, H) when
+it is known. Replacing lambda_s by these bounds in (3) of the draft gives the lower and upper block lengths
+X^-_{s,q,t} and X^+_{s,q,t}: the bound if it does not exceed L_t, INF otherwise. Both bounds are made nondecreasing
+in q (X^+ by the smallest value over q' >= q, X^- by the largest value over q' <= q), and the data are checked for
+consistency: lower <= upper everywhere, positive values, and exact values for q = 1.
 """
 import csv
 import math
