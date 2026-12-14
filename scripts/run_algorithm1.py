@@ -11,7 +11,7 @@ types and replaces their rows in the three files, or removes them when the item 
 
 --mode tolerant: a block whose model cannot be solved gets an interval and the item type goes on (after
 --max-failures such blocks in a cross-section, its remaining blocks are computed without models; after
---type-time-limit seconds of an item type, no further model is started for it). --mode bounds: no
+--type-time-limit seconds of an item type, its blocks not yet begun skip the models). --mode bounds: no
 model is solved. In both modes the exact values go to lambda_<tag>.csv and the intervals to intervals_<tag>.csv
 (columns lo, hi; -1 stands for INF), and the values recorded by earlier runs in unfinished_<tag>.csv, partial_<tag>.csv
 and partial_blocks_<tag>.jsonl are used instead of computing those blocks again.
@@ -158,8 +158,8 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=None, help="process only the first LIMIT item types of the chunk")
     ap.add_argument("--mode", default="exact", choices=["exact", "tolerant", "bounds"])
     ap.add_argument("--type-time-limit", type=float, default=0,
-                    help="tolerant mode: seconds after the start of an item type from which no further block model is "
-                         "started for it; its remaining blocks are computed without models (0: no limit)")
+                    help="tolerant mode: seconds after the start of an item type from which its blocks not yet begun are "
+                         "computed without models; the block in progress is finished (0: no limit)")
     ap.add_argument("--max-failures", type=int, default=1,
                     help="tolerant mode: failed blocks per cross-section before its remaining blocks skip the models")
     a = ap.parse_args(argv)

@@ -671,8 +671,8 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
     are used as upper bounds. `seeds`, {(W, H): {q: BlockResult}}, gives values of an earlier run (exact or intervals,
     possibly without their blocks), used instead of computing those blocks; a seeded interval counts as a failure.
 
-    type_time_limit (mode "tolerant" only): seconds after the start of the item type; once they have elapsed, no further
-    block model is started for it, and its remaining blocks are computed without models (method "budget:...")."""
+    type_time_limit (mode "tolerant" only): seconds after the start of the item type; once they have elapsed, the blocks
+    not yet begun are computed without models (method "budget:..."), while the block in progress is finished."""
     state = dict(out={}, W=None, H=None, res=None, q=0, LB=None, UB=None)
     try:
         return _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim,

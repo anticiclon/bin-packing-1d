@@ -92,8 +92,8 @@ within the walltime, relaunch its chunk with more cores and `--threads`.
 Item types that remain unfinished can be completed with intervals instead of exact values. With `MODE=tolerant`, a
 block whose model is not solved within the limits gets an interval and the item type goes on; after `MAXFAIL`
 (default 1) such blocks in a cross-section, its remaining blocks are computed from the bounds only. With `TYPELIMIT`
-(seconds), no further model is started for an item type once that time has elapsed since its start, and its
-remaining blocks are computed from the bounds only (method `budget:...`), so that no item type can exceed the
+(seconds), the blocks of an item type not yet begun once that time has elapsed since its start are computed from
+the bounds only (method `budget:...`; the block in progress is finished), so that no item type can exceed the
 walltime because of many models that each stay below `TIMELIMIT`. With `MODE=bounds`, no model is solved. Both modes
 reuse the values recorded in `unfinished_*`, `partial_*` and `partial_blocks_*` (the block that failed keeps its
 interval [LB, UB] and is not attempted again), write the exact values to `lambda_<tag>.csv` and the intervals to
