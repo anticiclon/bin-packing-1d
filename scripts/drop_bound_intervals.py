@@ -3,10 +3,10 @@
 run in mode tolerant computes these item types again, with models.
 
 An item type counts as computed with models if any of its rows (exact values or intervals) has a method starting
-with "failed" or "seeded", which only the mode tolerant writes, or if it has no interval at all. The intervals of the
-other item types are removed from the files intervals_<DS>_*of*.csv, after copying the files that change to a backup
-folder. Their exact values stay in lambda_<DS>_*of*.csv: run_algorithm1.py finds these item types incomplete,
-removes their remaining rows and computes them again.
+with "failed", "seeded" or "budget", which only the mode tolerant writes, or if it has no interval at all. The
+intervals of the other item types are removed from the files intervals_<DS>_*of*.csv, after copying the files that
+change to a backup folder. Their exact values stay in lambda_<DS>_*of*.csv: run_algorithm1.py finds these item types
+incomplete, removes their remaining rows and computes them again.
 
 The numbers of the chunks concerned are written, one per line, to --chunklist (for CHUNKLIST in
 euler/run_algorithm1.pbs).
@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_algorithm1 import _type_of                                   # noqa: E402
 
-MODELED = ("failed", "seeded")
+MODELED = ("failed", "seeded", "budget")
 
 
 def main(argv=None):

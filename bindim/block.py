@@ -651,7 +651,7 @@ def _seeded(sec: Section, q: int, LB, UB, Lbar: int, s: BlockResult, construct) 
 
 def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threads=1, time_limit=None,
                use_bounds=True, use_mim=True, use_cache=True, log=None, max_nnz=None, use_guillotine=True,
-               use_concat=True, use_lp=True, mode="exact", max_failures=1, seeds=None) -> dict:
+               use_concat=True, use_lp=True, mode="exact", max_failures=1, seeds=None, type_time_limit=None) -> dict:
     """Algorithm 1: lambda_s(q, W, H) and an optimal block for q = 1..qbar and every cross-section (W, H).
 
     Returns {(W, H): [None, BlockResult(q=1), ..., BlockResult(q=qbar)]}. The flags disable the bounds,
@@ -669,12 +669,15 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
     solved; a block whose bounds differ gets an interval (or an exact value if Lambda is empty). In both modes the
     lower bound of an interval is used wherever an exact value would be used as a lower bound, and only known packings
     are used as upper bounds. `seeds`, {(W, H): {q: BlockResult}}, gives values of an earlier run (exact or intervals,
-    possibly without their blocks), used instead of computing those blocks; a seeded interval counts as a failure."""
+    possibly without their blocks), used instead of computing those blocks; a seeded interval counts as a failure.
+
+    type_time_limit (mode "tolerant" only): seconds after the start of the item type; once they have elapsed, no further
+    block model is started for it, and its remaining blocks are computed without models (method "budget:...")."""
     state = dict(out={}, W=None, H=None, res=None, q=0, LB=None, UB=None)
     try:
         return _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim,
                            use_cache, log, max_nnz, use_guillotine, use_concat, use_lp, state, mode, max_failures,
-                           seeds or {})
+                           seeds or {}, type_time_limit)
     except BaseException as e:
         out = state["out"]
         e.partial = {s: r[1:] for s, r in out.items()}
@@ -685,9 +688,12 @@ def algorithm1(item_type, qbar: int, sections, Lbar: int, solver="gurobi", threa
 
 
 def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, use_bounds, use_mim, use_cache, log,
-                max_nnz, use_guillotine, use_concat, use_lp, state, mode, max_failures, seeds) -> dict:
+                max_nnz, use_guillotine, use_concat, use_lp, state, mode, max_failures, seeds, type_time_limit) -> dict:
     if mode not in ("exact", "tolerant", "bounds"):
         raise ValueError(f"unknown mode {mode}")
+    if type_time_limit is not None and mode != "tolerant":
+        raise ValueError("type_time_limit needs the mode tolerant")
+    t_type = time.time()
     if mode != "exact" and not use_bounds:
         raise ValueError(f"mode {mode} needs the bounds")
     l, w, h, rot = item_type
@@ -750,6 +756,8 @@ def _algorithm1(item_type, qbar, sections, Lbar, solver, threads, time_limit, us
                     r = BlockResult(UB, construct(), "bounds:" + src)
                 elif mode == "bounds" or (mode == "tolerant" and failures >= max_failures):
                     r = _interval(sec, q, LB, UB, Lbar, construct() if UB != INF else None, "nomodel:" + src)
+                elif type_time_limit is not None and time.time() - t_type >= type_time_limit:
+                    r = _interval(sec, q, LB, UB, Lbar, construct() if UB != INF else None, "budget:" + src)
                 else:
                     # Decision version of the block model: does a packing of q items fit in bar X = max Lambda? If
                     # not, lambda = UB (Proposition 4.3); if so, the validated block gives a new UB, and the next

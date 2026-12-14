@@ -304,3 +304,32 @@ def test_resume_tolerant(monkeypatch, tmp_path):
     assert content() == ref
     _combine(out, data)
     monkeypatch.setattr(blk, "decide_block", ORIGINAL)
+
+
+def test_type_time_limit(monkeypatch):
+    """With the time of the item type already used up, no model is solved and every block gets the value of the mode
+    bounds, with method "budget:..." where the mode bounds writes "nomodel:..."; with an ample time limit, the result is
+    that of the mode tolerant without it. The limit is accepted only in the mode tolerant."""
+    rng = random.Random(37)
+    budget = 0
+    for _ in range(150):
+        it, qbar, secs, Lbar = rand_case(rng, qmax=10, Lmin=8)
+        monkeypatch.setattr(blk, "decide_block", lambda *a, **k: pytest.fail("model solved after the time limit"))
+        res = algorithm1(it, qbar, secs, Lbar, mode="tolerant", type_time_limit=0)
+        ref = algorithm1(it, qbar, secs, Lbar, mode="bounds")
+        for sec, lst in res.items():
+            for q in range(1, qbar + 1):
+                r, b = lst[q], ref[sec][q]
+                assert (r.lam, r.lo) == (b.lam, b.lo)
+                assert r.method == b.method.replace("nomodel:", "budget:", 1)
+                budget += r.method.startswith("budget:")
+        monkeypatch.setattr(blk, "decide_block", ORIGINAL)
+        free = algorithm1(it, qbar, secs, Lbar, solver="highs", mode="tolerant")
+        ample = algorithm1(it, qbar, secs, Lbar, solver="highs", mode="tolerant", type_time_limit=1e9)
+        for sec, lst in ample.items():
+            for q in range(1, qbar + 1):
+                assert (lst[q].lam, lst[q].lo, lst[q].method) == (free[sec][q].lam, free[sec][q].lo, free[sec][q].method)
+    assert budget >= 10
+    for mode in ("exact", "bounds"):
+        with pytest.raises(ValueError):
+            algorithm1((2, 3, 4, True), 2, [(5, 5)], 10, mode=mode, type_time_limit=10)

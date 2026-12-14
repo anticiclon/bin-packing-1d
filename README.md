@@ -90,13 +90,16 @@ may then contain repeated entries for a recomputed item type, all valid. If an i
 within the walltime, relaunch its chunk with more cores and `--threads`.
 
 Item types that remain unfinished can be completed with intervals instead of exact values. With `MODE=tolerant`, a
-block whose model is not solved within the limits gets an interval and the item type goes on; after `MAXFAIL` (default
-1) such blocks in a cross-section, its remaining blocks are computed from the bounds only. With `MODE=bounds`, no model
-is solved. Both modes reuse the values recorded in `unfinished_*`, `partial_*` and `partial_blocks_*` (the block that
-failed keeps its interval [LB, UB] and is not attempted again), write the exact values to `lambda_<tag>.csv` and the
-intervals to `intervals_<tag>.csv` (columns `lo`, `hi`, with −1 for a value above the largest bin length), and an
-interval [lo, hi] always contains λ: `lo` is the smallest normal length not below the proven lower bound (Lemma 4.2)
-and `hi` the length of a validated packing. `combine.py` merges both kinds of files.
+block whose model is not solved within the limits gets an interval and the item type goes on; after `MAXFAIL`
+(default 1) such blocks in a cross-section, its remaining blocks are computed from the bounds only. With `TYPELIMIT`
+(seconds), no further model is started for an item type once that time has elapsed since its start, and its
+remaining blocks are computed from the bounds only (method `budget:...`), so that no item type can exceed the
+walltime because of many models that each stay below `TIMELIMIT`. With `MODE=bounds`, no model is solved. Both modes
+reuse the values recorded in `unfinished_*`, `partial_*` and `partial_blocks_*` (the block that failed keeps its
+interval [LB, UB] and is not attempted again), write the exact values to `lambda_<tag>.csv` and the intervals to
+`intervals_<tag>.csv` (columns `lo`, `hi`, with −1 for a value above the largest bin length), and an interval [lo,
+hi] always contains λ: `lo` is the smallest normal length not below the proven lower bound (Lemma 4.2) and `hi` the
+length of a validated packing. `combine.py` merges both kinds of files.
 
 ```bash
 awk 'FNR == 2 {print FILENAME}' results/DS-4/unfinished_*.csv | sed -E 's/.*DS-4_0*([0-9]+)of0200.csv/\1/' > tolerant_DS-4.txt

@@ -10,7 +10,8 @@ the optimal blocks of its cross-section for smaller q in partial_blocks_<tag>.js
 types and replaces their rows in the three files, or removes them when the item type is completed.
 
 --mode tolerant: a block whose model cannot be solved gets an interval and the item type goes on (after
---max-failures such blocks in a cross-section, its remaining blocks are computed without models). --mode bounds: no
+--max-failures such blocks in a cross-section, its remaining blocks are computed without models; after
+--type-time-limit seconds of an item type, no further model is started for it). --mode bounds: no
 model is solved. In both modes the exact values go to lambda_<tag>.csv and the intervals to intervals_<tag>.csv
 (columns lo, hi; -1 stands for INF), and the values recorded by earlier runs in unfinished_<tag>.csv, partial_<tag>.csv
 and partial_blocks_<tag>.jsonl are used instead of computing those blocks again.
@@ -156,6 +157,9 @@ def main(argv=None):
                     help="item types needing a block model with more nonzeros are recorded as unfinished (0: no limit)")
     ap.add_argument("--limit", type=int, default=None, help="process only the first LIMIT item types of the chunk")
     ap.add_argument("--mode", default="exact", choices=["exact", "tolerant", "bounds"])
+    ap.add_argument("--type-time-limit", type=float, default=0,
+                    help="tolerant mode: seconds after the start of an item type from which no further block model is "
+                         "started for it; its remaining blocks are computed without models (0: no limit)")
     ap.add_argument("--max-failures", type=int, default=1,
                     help="tolerant mode: failed blocks per cross-section before its remaining blocks skip the models")
     a = ap.parse_args(argv)
@@ -202,7 +206,8 @@ def main(argv=None):
             res = algorithm1(it, qb, secs, Lbar, solver=a.solver, threads=a.threads,
                              time_limit=a.time_limit if a.time_limit > 0 else None,
                              max_nnz=int(a.max_nnz) if a.max_nnz > 0 else None,
-                             mode=a.mode, max_failures=a.max_failures, seeds=seeds.get(it))
+                             mode=a.mode, max_failures=a.max_failures, seeds=seeds.get(it),
+                             type_time_limit=a.type_time_limit if a.type_time_limit > 0 else None)
         except (SolverIncomplete, MemoryError, GurobiError) as e:     # an Inconsistency is not caught: it stops the run
             # No row is written to the result file for this item type, so combine.py reports it as missing; it is
             # retried on relaunch.

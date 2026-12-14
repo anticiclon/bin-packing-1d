@@ -29,4 +29,5 @@ python3 scripts/run_algorithm1.py \
     --chunk "${PBS_ARRAY_INDEX:-$CHUNK}" --nchunks "$NCHUNKS" \
     --out "results/$DATASET" \
     --solver gurobi --threads "${THREADS:-1}" \
-    --mode "${MODE:-exact}" --max-failures "${MAXFAIL:-1}" ${TIMELIMIT:+--time-limit "$TIMELIMIT"}
+    --mode "${MODE:-exact}" --max-failures "${MAXFAIL:-1}" ${TIMELIMIT:+--time-limit "$TIMELIMIT"} \
+    ${TYPELIMIT:+--type-time-limit "$TYPELIMIT"}
