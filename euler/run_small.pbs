@@ -1,0 +1,21 @@
+#!/bin/bash
+# Experiments on small instances (scripts/run_small.py) on Euler (PBS Pro), one subjob per instance, from the
+# repository root, after scripts/make_small_instances.py.
+# Usage: qsub -v DATASET=DS-2 -J 0-49 euler/run_small.pbs        (5 sizes x 10 replicates: indices 0..49)
+# Single instance:  qsub -v DATASET=DS-2,INDEX=<i> euler/run_small.pbs
+# Optional variables: TIMELIMIT (seconds of the integer model, default 3600), LPTIMELIMIT (linear relaxation, default
+# 3600), CHECK3D (bins checked in 3D per solution, default 20), FORCE=1 to run an instance again.
+#PBS -N small
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=8:mem=32gb
+#PBS -l walltime=24:00:00
+#PBS -j oe
+
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+
+python3 scripts/run_small.py --instances results/small --dataset "$DATASET" \
+    --index "${PBS_ARRAY_INDEX:-$INDEX}" --threads 8 \
+    --time-limit "${TIMELIMIT:-3600}" --lp-time-limit "${LPTIMELIMIT:-3600}" --max-nnz 5e7 \
+    --check3d "${CHECK3D:-20}" --check3d-time-limit 600 --solver gurobi ${FORCE:+--force}

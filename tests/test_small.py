@@ -1,0 +1,252 @@
+"""Tests of the experiments on small instances: the model of Section 6 built with the matrix interface (size count,
+starting solution, time limit, size limit, linear relaxation), scripts/make_small_instances.py,
+scripts/run_small.py and scripts/aggregate_small.py."""
+import csv
+import json
+import os
+import random
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from bindim.block import SolverIncomplete, algorithm1
+from bindim.data import load_instance
+from bindim.heuristics import HEURISTICS, Prepared, construct
+from bindim.lengths import BlockLengths, read_rows
+from bindim.milp1d import (build_model, check_1d, model_size, num_candidate_bins, preprocess, run_milp,
+                           solve_lp_relaxation, solve_milp)
+from oracles import brute_1d
+from synthetic import exact_X, synthetic
+from test_milp1d import rand_instance
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from run_algorithm1 import FIELDS, item_types          # noqa: E402
+
+# DS-3 catalog. Item types A = (10, 10, 10) and B = (12, 8, 6, not rotatable) have bounds for q >= 2: SKUs 1 and 2
+# (bar n_s >= 2) are not eligible, SKUs 4 and 7 (bar n_s = 1) are.
+SKUS = [("1", "10", "10", "10", 4, 2, "True"), ("2", "12", "8", "6", 3, 3, "False"),
+        ("3", "20", "15", "10", 2, 2, "True"), ("4", "10", "10", "10", 3, 1, "True"),
+        ("5", "25", "20", "20", 2, 2, "True"), ("6", "15", "15", "15", 3, 2, "True"),
+        ("7", "12", "8", "6", 1, 5, "False")]
+ELIGIBLE = ["3", "4", "5", "6", "7"]
+BOUNDED = {(1000, 1000, 1000, True), (1200, 800, 600, False)}
+
+
+def make_inputs(tmp_path):
+    """Dataset file and merged result files (exact values and bounds) computed with Algorithm 1."""
+    data = tmp_path / "data"
+    data.mkdir()
+    with open(data / "DS-3_skus.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["sku_id", "length", "width", "height", "total_items", "n_s", "rotatable"])
+        w.writerows(SKUS)
+    inst = load_instance(str(data / "DS-3_skus.csv"), "DS-3")
+    secs = sorted({(t.W, t.H) for t in inst.bin_types})
+    Lbar = max(t.L for t in inst.bin_types)
+    exact, bounds = [], []
+    for it, qb in item_types(inst):
+        res = algorithm1(it, qb, secs, Lbar, solver="highs")
+        for (W, H), lst in res.items():
+            for q in range(1, qb + 1):
+                lam = -1 if lst[q].lam == float("inf") else int(lst[q].lam)
+                base = dict(dataset="DS-3", l=it[0], w=it[1], h=it[2], rot=it[3], W=W, H=H, q=q)
+                if it in BOUNDED and q >= 2:
+                    bounds.append(dict(base, lo=lam, hi=lam, method="nomodel:layers", seconds=0, nvars=0))
+                else:
+                    exact.append(dict(base, lam=lam, method="bounds:layers", seconds=0, nvars=0))
+    res_dir = tmp_path / "results" / "DS-3"
+    res_dir.mkdir(parents=True)
+    with open(res_dir / "lambda_DS-3.csv", "w", newline="") as f:
+        wr = csv.DictWriter(f, FIELDS)
+        wr.writeheader()
+        wr.writerows(exact)
+    with open(res_dir / "intervals_DS-3.csv", "w", newline="") as f:
+        wr = csv.DictWriter(f, ["dataset", "l", "w", "h", "rot", "W", "H", "q", "lo", "hi", "method", "seconds",
+                                "nvars"])
+        wr.writeheader()
+        wr.writerows(bounds)
+    return data, tmp_path / "results", exact
+
+
+def make(data, results, out, *extra):
+    return subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "make_small_instances.py"), "--data",
+                           str(data), "--results", str(results), "--out", str(out), "--datasets", "DS-3", "--sizes",
+                           "2", "3", "--replicates", "2", *extra], capture_output=True, text=True)
+
+
+# ------------------------------------------------------------------------------------------ model of Section 6
+
+def test_model_size_matches_built_model():
+    rng = random.Random(3)
+    for _ in range(40):
+        inst, rows, lam = synthetic(rng, max_skus=5, max_d=5, max_types=3, intervals=False)
+        X = exact_X(inst, lam)
+        J = {t.id: rng.randint(0, 3) for t in inst.bin_types}
+        size = model_size(inst, X, J)
+        for relax in (False, True):
+            m, x, gcd, _, _ = build_model(inst, X, J, relax)
+            assert (m.NumVars, m.NumConstrs, m.NumNZs) == (size.variables, size.constraints, size.nonzeros)
+            assert m.NumBinVars == (0 if relax else size.variables)
+            assert size.bins == sum(J.values()) and size.variables == size.bins + size.beta + size.omega
+            m.dispose()
+
+
+def best_heuristic(inst, lengths):
+    prep = Prepared(inst, lengths)
+    best = None
+    for h in HEURISTICS:
+        sol = construct(prep, *h)
+        if best is None or sol.cost < best.cost:
+            best = sol
+    return best
+
+
+def test_run_milp_with_start_against_brute_force():
+    """Optimal value with and without the starting solution (and with the initial |J_t|) equals dynamic
+    programming; the linear relaxation is not above it."""
+    rng = random.Random(21)
+    for _ in range(40):
+        I = rand_instance(rng, 8)
+        blocks, X = preprocess(I, solver="highs")
+        start = best_heuristic(I, BlockLengths.from_results(I, blocks))
+        check_1d(I, X, start)
+        J = num_candidate_bins(I, start.cost)
+        opt = brute_1d(I, X)
+        r1 = run_milp(I, X, J, start=start)
+        r0 = run_milp(I, X, J)
+        assert r1.outcome == r0.outcome == "optimal"
+        assert r1.solution.cost == r0.solution.cost == opt == r1.bound == r0.bound
+        assert solve_milp(I, X).cost == opt
+        assert r1.start_cost == start.cost >= opt and r1.improvements >= (1 if start.cost > opt else 0)
+        assert r1.time_best >= 0 and (start.cost > opt or r1.time_best == 0)
+        assert r1.size == model_size(I, X, J)
+        lp = solve_lp_relaxation(I, X, J)
+        assert lp.status == "optimal" and lp.value <= opt * (1 + 1e-9)
+
+
+def test_time_limit_and_too_large():
+    rng = random.Random(5)
+    inst, rows, lam = synthetic(rng, max_skus=5, max_d=4, max_types=2, intervals=False)
+    X = exact_X(inst, lam)
+    start = best_heuristic(inst, BlockLengths(inst, rows))
+    J = num_candidate_bins(inst, start.cost)
+    r = run_milp(inst, X, J, start=start, time_limit=0)
+    assert r.outcome in ("time_limit", "optimal")
+    assert r.solution is not None and r.solution.cost <= start.cost
+    assert r.bound is None or r.bound <= r.solution.cost             # None: stopped before proving any bound
+    check_1d(inst, X, r.solution)
+    big = run_milp(inst, X, J, start=start, max_nnz=0)
+    assert big.outcome == "too_large" and big.solution is None and big.size.nonzeros > 0
+    assert solve_lp_relaxation(inst, X, J, max_nnz=0).status == "too_large"
+    with pytest.raises(ValueError):                    # a starting solution with more bins than |J_t|
+        run_milp(inst, X, {t.id: 0 for t in inst.bin_types}, start=start)
+    with pytest.raises(SolverIncomplete):
+        solve_milp(inst, X, {t.id: 0 for t in inst.bin_types})
+
+
+# ------------------------------------------------------------------------------------------ scripts
+
+def test_make_small_instances(tmp_path):
+    data, results, exact = make_inputs(tmp_path)
+    out = tmp_path / "small"
+    r = make(data, results, out)
+    assert r.returncode == 0, r.stderr
+    with open(out / "DS-3" / "manifest_DS-3.json") as f:
+        man = json.load(f)
+    assert man["eligible"] == len(ELIGIBLE) and man["skus"] == len(SKUS) and man["m"] == 4
+    order = [s[0] for s in SKUS]
+    assert [(e["n"], e["r"]) for e in man["instances"]] == [(2, 1), (3, 1), (2, 2), (3, 2)]
+    for e in man["instances"]:
+        perm = np.random.default_rng([3, e["r"]]).permutation(len(ELIGIBLE))
+        assert e["skus"] == sorted((ELIGIBLE[int(p)] for p in perm[:e["n"]]), key=order.index)
+        assert set(e["skus"]) <= set(ELIGIBLE) and e["seed"] == [3, e["r"]]
+        if e["n"] == 3:
+            small = next(x for x in man["instances"] if x["n"] == 2 and x["r"] == e["r"])
+            assert set(small["skus"]) < set(e["skus"])
+        sp, lp = (out / "DS-3" / e["files"][k]["path"] for k in ("skus", "lengths"))
+        inst = load_instance(str(sp), "DS-3")
+        assert [s.id for s in inst.skus] == e["skus"] and e["items"] == sum(s.d for s in inst.skus)
+        bl = BlockLengths(inst, read_rows([str(lp)]))       # all entries present, nothing extra needed
+        assert (bl.lo == bl.hi).all()
+        with open(lp, newline="") as f:
+            got = list(csv.DictReader(f))
+        assert len(got) == bl.N * len(bl.secs)
+        ref = {(x["l"], x["w"], x["h"], x["rot"], x["W"], x["H"], x["q"]): x["lam"] for x in exact}
+        assert all(ref[(int(g["l"]), int(g["w"]), int(g["h"]), g["rot"] == "True", int(g["W"]), int(g["H"]),
+                        int(g["q"]))] == int(g["lam"]) for g in got)
+    # reproducible
+    out2 = tmp_path / "small2"
+    assert make(data, results, out2).returncode == 0
+    with open(out2 / "DS-3" / "manifest_DS-3.json") as f:
+        assert json.load(f)["instances"] == man["instances"]
+    for e in man["instances"]:
+        for k in ("skus", "lengths"):
+            p = e["files"][k]["path"]
+            assert (out / "DS-3" / p).read_bytes() == (out2 / "DS-3" / p).read_bytes()
+    # existing instances are kept unless --force, and never rebuilt once runs exist
+    assert make(data, results, out).returncode != 0
+    assert make(data, results, out, "--force").returncode == 0
+    (out / "DS-3" / "runs").mkdir()
+    (out / "DS-3" / "runs" / "x.json").write_text("{}")
+    assert make(data, results, out, "--force").returncode != 0
+
+
+def test_run_small_and_aggregate(tmp_path):
+    data, results, _ = make_inputs(tmp_path)
+    out = tmp_path / "small"
+    assert make(data, results, out).returncode == 0
+    with open(out / "DS-3" / "manifest_DS-3.json") as f:
+        man = json.load(f)
+    cmd = [sys.executable, os.path.join(ROOT, "scripts", "run_small.py"), "--instances", str(out), "--dataset",
+           "DS-3", "--threads", "1", "--time-limit", "60", "--lp-time-limit", "60", "--check3d", "5", "--solver",
+           "highs"]
+    for i in range(4):
+        r = subprocess.run(cmd + ["--index", str(i)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    runs = out / "DS-3" / "runs"
+    for e in man["instances"]:
+        with open(runs / f"{e['name']}.json") as f:
+            rec = json.load(f)
+        inst = load_instance(str(out / "DS-3" / e["files"]["skus"]["path"]), "DS-3")
+        bl = BlockLengths(inst, read_rows([str(out / "DS-3" / e["files"]["lengths"]["path"])]))
+        X = {(s.id, q, t.id): bl.X(s, q, t, "upper") for s in inst.skus for t in inst.bin_types
+             for q in range(1, s.nbar + 1) if bl.X(s, q, t, "upper") != float("inf")}
+        m = rec["milp"]
+        assert rec["skus"] == e["skus"] and len(rec["heuristics"]) == 18 and rec["F"] == len(X)
+        assert m["outcome"] == "optimal" and m["cost"] == m["bound"] == brute_1d(inst, X)
+        assert rec["bound"]["value"] <= m["cost"] <= rec["z_H"] == min(h["cost"] for h in rec["heuristics"])
+        assert rec["lp"]["status"] == "optimal" and rec["lp"]["value"] <= m["cost"] * (1 + 1e-9)
+        assert m["start_cost"] == rec["z_H"] and m["binaries"] == m["candidate_bins"] + m["beta"] + m["omega"]
+        for k in ("milp", "best_heuristic"):
+            c = rec["check3d"][k]
+            with open(runs / f"{e['name']}_{k}.json") as f:
+                bins = json.load(f)
+            assert c["skipped"] == 0 and c["checked"] == min(5, len(bins))
+        assert sum(t.V for t in inst.bin_types for tid, _ in bins if tid == t.id) == rec["z_H"]
+    # a finished instance is skipped
+    before = (runs / f"{man['instances'][0]['name']}.json").stat().st_mtime_ns
+    r = subprocess.run(cmd + ["--index", "0"], capture_output=True, text=True)
+    assert r.returncode == 0 and "already done" in r.stdout
+    assert (runs / f"{man['instances'][0]['name']}.json").stat().st_mtime_ns == before
+    # aggregation
+    ana = tmp_path / "analysis"
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "aggregate_small.py"), "--instances", str(out),
+                        "--out", str(ana), "--datasets", "DS-3"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(ana / "instances_DS-3.csv") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 4 and all(row["outcome"] == "optimal" and float(row["b"]) >= 0 for row in rows)
+    with open(ana / "heuristics_DS-3.csv") as f:
+        hrows = list(csv.DictReader(f))
+    assert len(hrows) == 4 * 18 and all(float(h["g"]) >= 0 and float(h["a"]) >= float(h["g"]) - 1e-12 for h in hrows)
+    for row in rows:                                   # 1 + a = (1 + g)(1 + b) for the best heuristic
+        a, g, b = float(row["a_best"]), float(row["g_best"]), float(row["b"])
+        assert abs((1 + a) - (1 + g) * (1 + b)) < 1e-12
+    with open(ana / "table_B.csv") as f:
+        tb = list(csv.DictReader(f))
+    assert [(int(x["n"]), int(x["optimal"]), int(x["missing"])) for x in tb] == [(2, 2, 0), (3, 2, 0)]
+    for k in "ABCD":
+        assert (ana / f"table_{k}.tex").exists() and (ana / f"table_{k}.csv").exists()

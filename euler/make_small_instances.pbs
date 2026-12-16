@@ -1,0 +1,16 @@
+#!/bin/bash
+# Small instances of the experiments on small instances (scripts/make_small_instances.py), from the repository root.
+# Needs the merged files results/<DS>/lambda_<DS>.csv and results/<DS>/intervals_<DS>.csv of scripts/combine.py.
+# Usage: qsub euler/make_small_instances.pbs
+# Optional variables: DATASETS (default "DS-1 DS-2 DS-3 DS-4"), FORCE=1 to rebuild existing instances.
+#PBS -N small_instances
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=1:mem=16gb
+#PBS -l walltime=12:00:00
+#PBS -j oe
+
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+
+python3 scripts/make_small_instances.py --data data --results results --out results/small \
+    --datasets ${DATASETS:-DS-1 DS-2 DS-3 DS-4} ${FORCE:+--force}
