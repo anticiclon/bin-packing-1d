@@ -26,6 +26,7 @@ Usage: python scripts/run_small.py --instances results/small --dataset DS-2 --in
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import random
@@ -257,6 +258,8 @@ def main(argv=None):
                        candidate_bins=size.bins, binaries=size.variables,
                        beta=size.beta, omega=size.omega, constraints=size.constraints, nonzeros=size.nonzeros,
                        start_cost=res.start_cost, cost=zM, bound=res.bound, bound_raw=res.bound_raw,
+                       gcd=math.gcd(*(t.V for t in inst.bin_types)), objval_raw=res.objval_raw,
+                       int_violation=res.int_violation,
                        build_seconds=round(res.build_seconds, 3), seconds=round(res.solve_seconds, 3),
                        nodes=res.nodes, time_best=res.time_best, improvements=res.improvements,
                        bins=None if res.solution is None else len(res.solution.bins),

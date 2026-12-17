@@ -3,6 +3,7 @@ starting solution, time limit, size limit, linear relaxation), scripts/make_smal
 scripts/run_small.py and scripts/aggregate_small.py."""
 import csv
 import json
+import math
 import os
 import random
 import subprocess
@@ -15,8 +16,8 @@ from bindim.block import SolverIncomplete, algorithm1
 from bindim.data import load_instance
 from bindim.heuristics import HEURISTICS, Prepared, construct
 from bindim.lengths import BlockLengths, read_rows
-from bindim.milp1d import (build_model, check_1d, model_size, num_candidate_bins, preprocess, run_milp,
-                           solve_lp_relaxation, solve_milp)
+from bindim.milp1d import (build_model, check_1d, check_vector, model_size, num_candidate_bins, preprocess,
+                           round_bound, run_milp, solve_lp_relaxation, solve_milp)
 from oracles import brute_1d
 from synthetic import exact_X, synthetic
 from test_milp1d import rand_instance
@@ -24,6 +25,7 @@ from test_milp1d import rand_instance
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from run_algorithm1 import FIELDS, item_types          # noqa: E402
+from aggregate_small import solver_bound                # noqa: E402
 
 # DS-3 catalog. Item types A = (10, 10, 10) and B = (12, 8, 6, not rotatable) have bounds for q >= 2: SKUs 1 and 2
 # (bar n_s >= 2) are not eligible, SKUs 4 and 7 (bar n_s = 1) are.
@@ -149,6 +151,43 @@ def test_time_limit_and_too_large():
 
 # ------------------------------------------------------------------------------------------ scripts
 
+def test_round_bound_and_check_vector():
+    g = 10 ** 8
+    # large objective (DS-1 units): a bound equal to the cost rounds to the cost (a relative margin of 1e-6 would
+    # subtract 2.25 units), and the margin never exceeds 0.2 units
+    assert round_bound(2253685.0 * g, g, 2253685 * g) == 2253685 * g
+    assert round_bound(2253684.5 * g, g, 2253685 * g) == 2253685 * g
+    assert round_bound(2253684.1 * g, g, 2253685 * g) == 2253684 * g
+    assert round_bound(2253683.3 * g, g, 2253685 * g) == 2253684 * g
+    # small objective: the relative margin protects a bound just above an integer
+    assert round_bound(7.000001, 1, 10) == 7 and round_bound(7.1, 1, 10) == 8 and round_bound(6.9, 1, 10) == 7
+    assert round_bound(12.0, 1, 10) == 10 and round_bound(None, 1, 10) is None
+    # optimality with MIPGapAbs = 0.5: ObjVal less than 0.3 units from the cost C and ObjBound >= ObjVal - 0.5
+    for C in (5, 3874, 2253685, 10 ** 7):
+        for objval in (C - 0.29, C, C + 0.29):
+            assert round_bound((objval - 0.5) * g, g, C * g) == C * g
+    # vector of the solver: values within the integrality tolerance, objective value not an integer
+    obj = np.array([23000.0, 1995.0, 0.0, 0.0])
+    xv = np.array([1 - 5e-6, 1e-6, 1.0, 2e-6])
+    viol, rounded = check_vector(xv, obj, float(obj @ xv), 1e-5)
+    assert viol == pytest.approx(5e-6) and rounded == 23000.0 and float(obj @ xv) != rounded
+    with pytest.raises(RuntimeError):
+        check_vector(np.array([1.0, 0.4, 0.0, 0.0]), obj, float(obj @ xv), 1e-5)
+    with pytest.raises(RuntimeError):
+        check_vector(xv, obj, 23000.0 + 1.0, 1e-5)
+    # aggregation: the bound is recomputed from the raw bound, never below the recorded one
+    rec = dict(name="x", milp=dict(outcome="time_limit", cost=2253700 * g, bound=2253683 * g,
+                                   bound_raw=2253685.0 * g))
+    assert solver_bound(rec, g) == 2253685 * g
+    rec["milp"].update(outcome="optimal", cost=2253685 * g, bound=2253685 * g)
+    assert solver_bound(rec, g) == 2253685 * g
+    rec["milp"].update(outcome="time_limit", cost=2253700 * g, bound=2253686 * g)
+    with pytest.raises(ValueError):
+        solver_bound(rec, g)
+    rec["milp"].update(cost=None, bound=None, bound_raw=None)
+    assert solver_bound(rec, g) is None
+
+
 def test_make_small_instances(tmp_path):
     data, results, exact = make_inputs(tmp_path)
     out = tmp_path / "small"
@@ -220,6 +259,8 @@ def test_run_small_and_aggregate(tmp_path):
         assert rec["bound"]["value"] <= m["cost"] <= rec["z_H"] == min(h["cost"] for h in rec["heuristics"])
         assert rec["lp"]["status"] == "optimal" and rec["lp"]["value"] <= m["cost"] * (1 + 1e-9)
         assert m["start_cost"] == rec["z_H"] and m["binaries"] == m["candidate_bins"] + m["beta"] + m["omega"]
+        assert m["gcd"] == math.gcd(*(t.V for t in inst.bin_types)) and 0 <= m["int_violation"] <= 1e-5
+        assert abs(m["objval_raw"] - m["cost"]) <= 0.3 * m["gcd"]
         for k in ("milp", "best_heuristic"):
             c = rec["check3d"][k]
             with open(runs / f"{e['name']}_{k}.json") as f:

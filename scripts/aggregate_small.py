@@ -14,7 +14,9 @@ and writes to --out:
 Gaps (relative to the smaller value): g_h = (z^h - z*)/z*, b = (z* - z^LB)/z^LB, a_h = (z^h - z^LB)/z^LB, so that
 1 + a_h = (1 + g_h)(1 + b); on an instance stopped by the time limit, z* lies in [z^low, z^MILP] with
 z^low = max(z^LB, z^B) (z^LB if the solver proved no bound), and g_h and b lie in the corresponding intervals.
-Instances without results are counted in Table B and listed in missing.txt.
+Instances without results are counted in Table B and listed in missing.txt. z^B is recomputed from the raw bound of
+the solver (bound_raw) with bindim.milp1d.round_bound, so that every result uses the same rounding whatever version
+of run_milp produced it; it is never below the bound recorded in the result.
 
 Usage: python scripts/aggregate_small.py --instances results/small --out results/small/analysis [--figures]
 """
@@ -25,6 +27,10 @@ import math
 import os
 import statistics
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from bindim.data import catalog                                                          # noqa: E402
+from bindim.milp1d import round_bound                                                    # noqa: E402
 
 
 def fmt_int(x):
@@ -47,12 +53,25 @@ def stats(vals):
     return dict(n=len(vals), median=statistics.median(vals), min=min(vals), max=max(vals), mean=statistics.fmean(vals))
 
 
-def derive(rec):
-    """Derived quantities of one instance (see the module docstring)."""
+def solver_bound(rec, gcd):
+    """z^B of one result: round_bound of its raw bound (see the module docstring), checked against the result."""
+    m = rec["milp"]
+    if m["cost"] is None or m["bound_raw"] is None:
+        if m["bound"] is not None:
+            raise ValueError(f"{rec['name']}: bound recorded without a raw bound or a cost")
+        return None
+    zB = round_bound(m["bound_raw"], gcd, m["cost"])
+    if (m["bound"] is not None and zB < m["bound"]) or (m["outcome"] == "optimal" and zB != m["cost"]):
+        raise ValueError(f"{rec['name']}: recomputed bound {zB} inconsistent with the result")
+    return zB
+
+
+def derive(rec, gcd):
+    """Derived quantities of one instance (see the module docstring); gcd of the bin volumes of the dataset."""
     zLB = rec["bound"]["value"]
     zH = rec["z_H"]
     m = rec["milp"]
-    out, zM, zB = m["outcome"], m["cost"], m["bound"]
+    out, zM, zB = m["outcome"], m["cost"], solver_bound(rec, gcd)
     zLP = rec["lp"]["value"] if rec["lp"]["status"] == "optimal" else None
     d = dict(zLB=zLB, zH=zH, outcome=out, zM=zM, zB=zB, zLP=zLP, zstar=zM if out == "optimal" else None)
     d["improvement"] = None if zM is None else (zH - zM) / zM
@@ -94,6 +113,7 @@ def load(a):
             continue
         with open(mp) as f:
             man = json.load(f)
+        gcd = math.gcd(*(t.V for t in catalog(ds)))
         recs, missing = [], []
         for e in man["instances"]:
             p = os.path.join(folder, "runs", f"{e['name']}.json")
@@ -102,7 +122,9 @@ def load(a):
                     rec = json.load(f)
                 if rec["name"] != e["name"] or rec["skus"] != e["skus"]:
                     raise ValueError(f"{p} does not match the manifest")
-                rec["_d"] = derive(rec)
+                if rec["milp"].get("gcd", gcd) != gcd:
+                    raise ValueError(f"{p}: gcd of the bin volumes differs from that of {ds}")
+                rec["_d"] = derive(rec, gcd)
                 recs.append(rec)
             else:
                 missing.append(e["name"])
@@ -123,7 +145,7 @@ def per_instance(a, data):
                              item_types=rec["item_types"], groups=rec["groups"], F=rec["F"],
                              best_heuristic=rec["best_heuristic"], z_H=rec["z_H"], z_LB=d["zLB"],
                              bound_seconds=rec["bound"]["seconds"], outcome=m["outcome"], start_cost=m["start_cost"],
-                             z_MILP=m["cost"], z_B=m["bound"], milp_seconds=m["seconds"],
+                             z_MILP=m["cost"], z_B=d["zB"], milp_seconds=m["seconds"],
                              milp_build_seconds=m["build_seconds"], nodes=m["nodes"], time_best=m["time_best"],
                              improvements=m["improvements"], candidate_bins=m["candidate_bins"],
                              binaries=m["binaries"], constraints=m["constraints"], nonzeros=m["nonzeros"],

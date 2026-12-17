@@ -87,10 +87,13 @@ class MILPResult:
     'too_large' (more nonzeros than max_nnz: the model is not built) or 'failure' (any other end; see message).
     Costs and bounds are total bin volumes in (0.01 cm)^3. `bound` is the best lower bound proved by the solver,
     rounded up to an attainable value (the objective is an integer multiple of gcd); it equals `solution.cost`
-    when the outcome is 'optimal', and it is None if the solver stopped before proving any bound. If the time limit
-    stops the solver before it loads the starting solution, the final solution is the starting solution. `time_best` is the solver time at which the final solution was found (0 if it
-    is the starting solution) and `improvements` the number of solutions found that improved on the best solution
-    known at that time, starting from the starting solution."""
+    when the outcome is 'optimal', and it is None if the solver stopped before proving any bound (see round_bound).
+    If the time limit stops the solver before it loads the starting solution, the final solution is the starting
+    solution. `time_best` is the solver time at which the final solution was found (0 if it is the starting
+    solution) and `improvements` the number of solutions found that improved on the best solution known at that
+    time, starting from the starting solution. `objval_raw` is ObjVal of the solver times gcd and `int_violation`
+    the largest distance of a variable of the solver's final vector to the nearest integer (both None if the solver
+    returned no solution)."""
     outcome: str
     size: ModelSize
     solution: Solution1D = None
@@ -104,6 +107,8 @@ class MILPResult:
     nodes: float = None
     time_best: float = None
     improvements: int = 0
+    objval_raw: float = None        # ObjVal of the solver times gcd
+    int_violation: float = None     # largest distance to an integer in the solver's final vector
 
 
 @dataclass
@@ -291,10 +296,24 @@ def _extract(inst, J, layout, offsets, xv) -> Solution1D:
     return Solution1D(cost, bins)
 
 
+BOUND_MARGIN = 0.2
+
+
+def round_bound(bound_raw, gcd, cost):
+    """Lower bound of the integer model from bound_raw = ObjBound * gcd, where ObjBound is the bound of the solver
+    in units of gcd; None if bound_raw is None. The objective is an integer number of units on every solution, so
+    ObjBound is rounded up after subtracting a margin for the tolerances of the solver: 1e-6 |ObjBound|, but at most
+    BOUND_MARGIN = 0.2 units. Capping the margin keeps the rounding exact on large objectives: if the solver stops
+    at optimality with MIPGapAbs = 0.5 and its objective value is less than 0.3 units from the cost of the rounded
+    solution, the bound rounds to that cost. The result is at most `cost`."""
+    if bound_raw is None:
+        return None
+    ob = bound_raw / gcd
+    return min(math.ceil(ob - min(BOUND_MARGIN, 1e-6 * max(1.0, abs(ob)))) * gcd, cost)
+
+
 def _bound(m, gcd, cost):
-    """(ObjBound * gcd, bound rounded up to a multiple of gcd), or (None, None) if the solver proved no bound. The
-    objective is integer: the bound is rounded up with a margin for the tolerances of the solver, and a bound above
-    the final cost (by the tolerances) means that the final cost is optimal."""
+    """(ObjBound * gcd, round_bound of it), or (None, None) if the solver proved no bound."""
     import gurobipy as gp
     try:
         ob = m.ObjBound
@@ -302,14 +321,32 @@ def _bound(m, gcd, cost):
         return None, None
     if not math.isfinite(ob) or ob <= -1e30:
         return None, None
-    return ob * gcd, min(math.ceil(ob - 1e-6 * max(1.0, abs(ob))) * gcd, cost)
+    return ob * gcd, round_bound(ob * gcd, gcd, cost)
+
+
+def check_vector(xv, obj, objval, int_feas_tol):
+    """Checks a solution vector of the solver: every variable is within int_feas_tol of an integer (so rounding it
+    at 0.5 is unambiguous), and objval, the objective value reported by the solver, is obj @ xv within a relative
+    1e-6. Values within the integrality tolerance make objval differ from the objective of the rounded vector by up
+    to int_feas_tol times the sum of the objective coefficients of the variables involved, so objval need not be
+    an integer. Returns (largest integrality violation, objective of the rounded vector)."""
+    import numpy as np
+    r = np.round(xv)
+    viol = float(np.max(np.abs(xv - r))) if len(xv) else 0.0
+    if viol > int_feas_tol * (1 + 1e-9):
+        raise RuntimeError(f"the solution of the solver has a variable {viol:g} away from an integer")
+    v = float(obj @ xv)
+    if abs(objval - v) > 1e-6 * max(1.0, abs(v)):
+        raise RuntimeError(f"objective value {objval!r} of the solver differs from that of its vector, {v!r}")
+    return viol, float(obj @ r)
 
 
 def run_milp(inst: Instance, X: dict, J: dict, start: Solution1D = None, threads=1, time_limit=None,
              max_nnz=None, log_file=None) -> MILPResult:
     """Model (10)-(16) with |J_t| = J[t.id], from the starting solution `start` if given (it must use at most |J_t|
-    bins of each type). The final solution is checked against Definition 4.4 and its cost against the objective
-    value. Errors of the solver and exhaustion of the memory give the outcome 'failure'; inconsistencies raise."""
+    bins of each type). The final solution is checked against Definition 4.4, the solver's vector with check_vector,
+    and the cost of the solution against the objective of the rounded vector. Errors of the solver and exhaustion of
+    the memory give the outcome 'failure'; inconsistencies raise."""
     import time
     import gurobipy as gp
     from gurobipy import GRB
@@ -342,10 +379,15 @@ def run_milp(inst: Instance, X: dict, J: dict, start: Solution1D = None, threads
         m.optimize(cb)
         res.status, res.solve_seconds, res.nodes = m.Status, m.Runtime, m.NodeCount
         if m.SolCount > 0:
-            sol = _extract(inst, J, layout, offsets, x.X)
+            xv = x.X
+            sol = _extract(inst, J, layout, offsets, xv)
             check_1d(inst, X, sol)
-            if abs(m.ObjVal - round(m.ObjVal)) > 1e-6 or sol.cost != round(m.ObjVal) * gcd:
-                raise RuntimeError("objective value does not match the selected bins")
+            res.int_violation, rounded = check_vector(xv, x.Obj, m.ObjVal, m.Params.IntFeasTol)
+            res.objval_raw = m.ObjVal * gcd
+            fin = sol.cost // gcd
+            if rounded != fin:
+                raise RuntimeError(f"cost {sol.cost} of the selected bins differs from the objective of the rounded "
+                                   f"vector, {rounded!r} units of {gcd}")
             res.solution = sol
             res.bound_raw, res.bound = _bound(m, gcd, sol.cost)
             best = None if start is None else start.cost // gcd
@@ -354,7 +396,6 @@ def run_milp(inst: Instance, X: dict, J: dict, start: Solution1D = None, threads
                     if best is not None:
                         res.improvements += 1
                     best = ob
-            fin = round(m.ObjVal)
             res.time_best = next((rt for rt, ob in sols if ob <= fin + 0.5), 0.0)
             if start is not None and res.improvements == 0:
                 res.time_best = 0.0
@@ -365,8 +406,9 @@ def run_milp(inst: Instance, X: dict, J: dict, start: Solution1D = None, threads
         if m.Status == GRB.OPTIMAL:
             res.outcome = "optimal"
             if res.solution is None or res.bound != res.solution.cost:
-                raise RuntimeError(f"optimal status with bound {res.bound} and cost "
-                                   f"{None if res.solution is None else res.solution.cost}")
+                raise RuntimeError(f"optimal status with bound {res.bound} (ObjBound * gcd = {res.bound_raw!r}) and "
+                                   f"cost {None if res.solution is None else res.solution.cost} "
+                                   f"(ObjVal * gcd = {res.objval_raw!r})")
         elif m.Status == GRB.TIME_LIMIT and res.solution is not None:
             res.outcome = "time_limit"
         else:
