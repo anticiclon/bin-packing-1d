@@ -1,0 +1,20 @@
+#!/bin/bash
+# The heuristics computed again on the small instances (scripts/heuristics_small.py), one subjob per instance, from
+# the repository root, after scripts/run_small.py; then scripts/compare_small.py.
+# Usage: qsub -v DATASET=DS-2 -J 0-49 euler/heuristics_small.pbs      (5 sizes x 10 replicates: indices 0..49)
+# Single instance:  qsub -v DATASET=DS-2,INDEX=<i> euler/heuristics_small.pbs
+# Optional variables: CHECK3D (random bins of the best solution checked in 3D, default 5), FORCE=1 to run an
+# instance again.
+#PBS -N heur_small
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=4:mem=16gb
+#PBS -l walltime=12:00:00
+#PBS -j oe
+
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+
+python3 scripts/heuristics_small.py --instances results/small --dataset "$DATASET" \
+    --index "${PBS_ARRAY_INDEX:-$INDEX}" --threads 4 --check3d "${CHECK3D:-5}" --check3d-time-limit 600 \
+    --solver gurobi ${FORCE:+--force}

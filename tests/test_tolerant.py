@@ -239,7 +239,7 @@ def test_scripts_with_intervals(monkeypatch, tmp_path):
             for q in range(1, qb + 1):
                 lam = ref[it][sec][q].lam
                 assert bl.lam(it, sec, q, LOWER) <= lam <= bl.lam(it, sec, q, UPPER)
-    prep = Prepared(inst, bl)
+    prep = Prepared(inst, bl, lower_bound(inst, bl, UPPER).alpha)
     for h in HEURISTICS:
         validate(inst, bl, construct(prep, *h))
     assert lower_bound(inst, bl).value > 0

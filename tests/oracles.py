@@ -181,68 +181,81 @@ def oracle_3d(inst):
 # bindim.heuristics and bindim.lower_bound. X is a dict {(sku id, q, bin type id): length} with the finite values of
 # the upper (heuristics) or lower (bound) block lengths.
 
-def naive_heuristic(inst, X, order, rule, opening):
-    """Algorithm 2 with a scan over all open bins; returns [(bin type id, [(sku id, q), ...]), ...]."""
+def naive_heuristic(inst, X, order, rule, opening, alpha=None):
+    """Algorithm 2 (group sizes chosen at placement) with a scan over all open bins and all pairs of the opening
+    rules, in exact rational arithmetic; returns [(bin type id, [(sku id, q), ...]), ...]. alpha: weights of the
+    bin types, in the order of inst.bin_types (priced rule)."""
     from fractions import Fraction
-    types = list(inst.bin_types)
-    per_sku = []
-    for s in inst.skus:
-        nh = max(q for q in range(1, s.nbar + 1) if any((s.id, q, t.id) in X for t in types))
-        sizes = [nh] * (s.d // nh) + ([s.d % nh] if s.d % nh else [])
-        per_sku.append([(s.id, q) for q in sizes])
+    types, skus, m = list(inst.bin_types), list(inst.skus), inst.m
 
-    def rel(g):
-        return min(Fraction(X[(g[0], g[1], t.id)], t.L) for t in types if (g[0], g[1], t.id) in X)
+    def x(si, q, k):
+        return X.get((skus[si].id, q, types[k].id))
 
-    seq = [g for gs in per_sku for g in gs]
-    if order == "decreasing":
-        seq = sorted(seq, key=lambda g: -rel(g))
-    elif order == "interleaved":
-        sk = sorted(range(len(per_sku)), key=lambda i: -rel(per_sku[i][0]))
-        seq, r = [], 0
-        while any(r < len(per_sku[i]) for i in sk):
-            seq += [per_sku[i][r] for i in sk if r < len(per_sku[i])]
-            r += 1
-    bins = []                                                     # [type index, [groups]]
+    def rho(si):
+        return min(Fraction(x(si, 1, k), types[k].L) for k in range(len(types)) if x(si, 1, k) is not None)
+
+    seq = list(range(len(skus)))
+    if order != "input":
+        seq = sorted(seq, key=lambda si: -rho(si))
+    r = [s.d for s in skus]
+    bins = []                                                     # [type index, [(sku index, q)]]
 
     def residual(b):
-        return types[b[0]].L - sum(X[(s, q, types[b[0]].id)] for s, q in b[1])
+        return types[b[0]].L - sum(x(si, q, b[0]) for si, q in b[1])
 
-    def eligible(b, g):
-        key = (g[0], g[1], types[b[0]].id)
-        return key in X and X[key] <= residual(b) and len(b[1]) < inst.m and all(s != g[0] for s, _ in b[1])
+    def eligible(b, si):
+        x1 = x(si, 1, b[0])
+        return len(b[1]) < m and all(sj != si for sj, _ in b[1]) and x1 is not None and x1 <= residual(b)
 
-    def open_bin(g):
-        cand = [k for k, t in enumerate(types) if (g[0], g[1], t.id) in X]
-        sign = 1 if opening == "cheapest" else -1
-        bins.append([min(cand, key=lambda k: (sign * types[k].V, k)), [g]])
+    def crit(si, k, q):
+        t, v = types[k], Fraction(types[k].V)
+        if opening == "cheapest":
+            return v / q
+        if opening == "densest":
+            return v * Fraction(x(si, q, k), t.L) / q
+        a = Fraction(alpha[k])
+        return v * (a * Fraction(x(si, q, k), t.L) + (1 - a) / m) / q
 
-    for g in seq:
+    def place(si):
+        c = min(r[si], skus[si].nbar)
         if rule == "next_fit":
-            if bins and eligible(bins[-1], g):
-                bins[-1][1].append(g)
-            else:
-                open_bin(g)
+            j = len(bins) - 1 if bins and eligible(bins[-1], si) else None
         elif rule == "first_fit":
-            for b in bins:
-                if eligible(b, g):
-                    b[1].append(g)
-                    break
-            else:
-                open_bin(g)
+            j = next((j for j, b in enumerate(bins) if eligible(b, si)), None)
         else:
-            cand = [(residual(b) - X[(g[0], g[1], types[b[0]].id)], j) for j, b in enumerate(bins) if eligible(b, g)]
-            if cand:
-                bins[min(cand)[1]][1].append(g)
+            cand = [(residual(b), j) for j, b in enumerate(bins) if eligible(b, si)]
+            j = min(cand)[1] if cand else None
+        if j is None:
+            pairs = [(k, q) for q in range(1, c + 1) for k in range(len(types)) if x(si, q, k) is not None]
+            if opening == "largest":
+                k = min({k for k, _ in pairs}, key=lambda k: (-types[k].V, k))
+                q = max(q for kk, q in pairs if kk == k)
             else:
-                open_bin(g)
+                k, q = min(pairs, key=lambda kq: (crit(si, *kq), -kq[1], kq[0]))
+            bins.append([k, [(si, q)]])
+        else:
+            R = residual(bins[j])
+            q = max(q for q in range(1, c + 1) if x(si, q, bins[j][0]) is not None and x(si, q, bins[j][0]) <= R)
+            bins[j][1].append((si, q))
+        r[si] -= q
+
+    if order == "interleaved":
+        active = seq
+        while active:
+            for si in active:
+                place(si)
+            active = [si for si in active if r[si] > 0]
+    else:
+        for si in seq:
+            while r[si] > 0:
+                place(si)
     out = []
     for k0, gs in bins:
         ok = [k for k, t in enumerate(types)
-              if all((s, q, t.id) in X for s, q in gs) and sum(X[(s, q, t.id)] for s, q in gs) <= t.L]
+              if all(x(si, q, k) is not None for si, q in gs) and sum(x(si, q, k) for si, q in gs) <= t.L]
         k = min(ok, key=lambda k: (types[k].V, k))
         assert types[k].V <= types[k0].V
-        out.append((types[k].id, list(gs)))
+        out.append((types[k].id, [(skus[si].id, q) for si, q in gs]))
     return out
 
 

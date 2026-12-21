@@ -57,7 +57,7 @@ def test_run_heuristics(tmp_path):
     assert set(bound) == {"lower", "upper"} and bound["lower"] > 0 and bound["upper"] > 0
     with open(out / "heuristics_DS-1.csv") as f:
         rows = list(csv.DictReader(f))
-    assert len(rows) == 18
+    assert len(rows) == 36
     V = {t.id: t.V for t in inst.bin_types}
     for row in rows:
         cost = int(row["cost"])
@@ -66,6 +66,7 @@ def test_run_heuristics(tmp_path):
         with open(out / f"solution_DS-1_{row['order']}_{row['rule']}_{row['opening']}.json") as f:
             bins = json.load(f)
         assert sum(V[t] for t, _ in bins) == cost and len(bins) == int(row["bins"])
+        assert sum(len(gs) for _, gs in bins) == int(row["groups"])
         stored = {}
         for _, gs in bins:
             for sid, q in gs:

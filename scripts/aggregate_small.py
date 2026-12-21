@@ -142,7 +142,7 @@ def per_instance(a, data):
             d, m, lp = rec["_d"], rec["milp"], rec["lp"]
             c3 = rec.get("check3d", {})
             rows.append(dict(dataset=ds, name=rec["name"], n=rec["n"], r=rec["r"], items=rec["items"],
-                             item_types=rec["item_types"], groups=rec["groups"], F=rec["F"],
+                             item_types=rec["item_types"], groups=rec.get("groups"), F=rec["F"],
                              best_heuristic=rec["best_heuristic"], z_H=rec["z_H"], z_LB=d["zLB"],
                              bound_seconds=rec["bound"]["seconds"], outcome=m["outcome"], start_cost=m["start_cost"],
                              z_MILP=m["cost"], z_B=d["zB"], milp_seconds=m["seconds"],
@@ -177,7 +177,7 @@ def cells(data):
 
 
 def table_A(a, data):
-    keys = ["items", "item_types", "groups", "F", "binaries", "nonzeros"]
+    keys = ["items", "item_types", "F", "binaries", "nonzeros"]
     rows, tex = [], []
     for ds, n, recs, _ in cells(data):
         row = dict(dataset=ds, n=n, instances=len(recs))
@@ -190,7 +190,7 @@ def table_A(a, data):
         tex.append(f"{ds} & {n} & " + " & ".join(cell) + r"\\")
     write_csv(os.path.join(a.out, "table_A.csv"), list(rows[0]), rows)
     write_tex(os.path.join(a.out, "table_A.tex"),
-              [r"% dataset & SKUs & items & item types & groups & |F| & binary variables & nonzeros: median (min--max)"] + tex)
+              [r"% dataset & SKUs & items & item types & |F| & binary variables & nonzeros: median (min--max)"] + tex)
 
 
 def table_B(a, data):

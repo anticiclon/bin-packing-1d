@@ -109,61 +109,117 @@ def same(sol, ref):
     return [(t, list(g)) for t, g in sol.bins] == ref
 
 
+def rand_alpha(rng, n):
+    return [rng.choice([0.0, 1.0, 0.5, 0.25, rng.random(), rng.random()]) for _ in range(n)]
+
+
 @pytest.mark.parametrize("big", [False, True])
 def test_heuristics_against_naive(big):
-    """The eighteen heuristics coincide, bin by bin and group by group, with a direct implementation that scans all
-    open bins; every solution passes the independent check."""
+    """The thirty-six heuristics coincide, bin by bin and group by group, with a direct implementation that scans
+    all open bins and all pairs of the opening rules in rational arithmetic; every solution passes the independent
+    check and places every item."""
     rng = random.Random(3 if big else 4)
     for _ in range(25 if big else 250):
         inst, rows, lam = synthetic(rng, max_skus=40 if big else 12, max_d=40 if big else 15)
         bl = BlockLengths(inst, rows)
-        prep = Prepared(inst, bl)
+        alpha = rand_alpha(rng, len(inst.bin_types))
+        prep = Prepared(inst, bl, alpha)
         Xp = X_dict(inst, bl, UPPER)
         for h in HEURISTICS:
             sol = construct(prep, *h)
-            assert same(sol, naive_heuristic(inst, Xp, *h)), h
+            assert same(sol, naive_heuristic(inst, Xp, *h, alpha=alpha)), h
             assert validate(inst, bl, sol) == sol.cost
             check_1d(inst, Xp, sol)
             check_1d(inst, exact_X(inst, lam), sol)          # X* <= X^+: also a solution with the exact lengths
+            for s in inst.skus:
+                assert sum(q for _, gs in sol.bins for sid, q in gs if sid == s.id) == s.d
 
 
-def test_groups_and_orders():
+def test_priced_extremes_and_errors():
+    """The priced rule with all weights 0 (1) chooses the pairs of the cheapest (densest) rule; it needs weights."""
+    rng = random.Random(8)
+    for _ in range(100):
+        inst, rows, _ = synthetic(rng, max_skus=20, max_d=30)
+        bl = BlockLengths(inst, rows)
+        nT = len(inst.bin_types)
+        p0, p1 = Prepared(inst, bl, [0.0] * nT), Prepared(inst, bl, [1.0] * nT)
+        assert p0.opening_table("priced") == p0.opening_table("cheapest")
+        assert p1.opening_table("priced") == p1.opening_table("densest")
+        for o in ("input", "interleaved"):
+            for r in ("first_fit", "best_fit"):
+                assert construct(p0, o, r, "priced").bins == construct(p0, o, r, "cheapest").bins
+                assert construct(p1, o, r, "priced").bins == construct(p1, o, r, "densest").bins
+        with pytest.raises(ValueError):
+            construct(Prepared(inst, bl), "input", "first_fit", "priced")
+    with pytest.raises(ValueError):
+        Prepared(inst, bl, [0.5] * (nT + 1))
+    with pytest.raises(ValueError):
+        construct(p0, "input", "first_fit", "smallest")
+
+
+def test_orders():
+    """Input order; decreasing order by the relative length of a single item (exact, ties by input order)."""
+    from fractions import Fraction
     rng = random.Random(5)
     for _ in range(200):
         inst, rows, _ = synthetic(rng)
         bl = BlockLengths(inst, rows)
         prep = Prepared(inst, bl)
         Xp = X_dict(inst, bl, UPPER)
-        for si, s in enumerate(inst.skus):
-            nh = max(q for q in range(1, s.nbar + 1) if any((s.id, q, t.id) in Xp for t in inst.bin_types))
-            assert prep.nhat[si] == nh
-            sizes = [prep.g_q[g] for g in prep.sku_groups[si]]
-            assert sum(sizes) == s.d and all(q == nh for q in sizes[:-1]) and 1 <= sizes[-1] <= nh
-        G = len(prep.g_sku)
-        for name in ("input", "decreasing", "interleaved"):
-            assert sorted(prep.order(name)) == list(range(G))
-        assert prep.order("input") == list(range(G))
+        n = len(inst.skus)
+        assert prep.sku_order("input") == list(range(n))
+        rho = [min(Fraction(Xp[(s.id, 1, t.id)], t.L) for t in inst.bin_types if (s.id, 1, t.id) in Xp)
+               for s in inst.skus]
+        assert prep.sku_order("decreasing") == sorted(range(n), key=lambda i: -rho[i])
+        assert prep.sku_order("interleaved") == prep.sku_order("decreasing")
 
 
 def test_hand_example():
-    """Two bin types; SKU a has groups of 2 items (X^+ = 6 in t1, 9 in t2), SKU b single items (X^+ = 5, 3)."""
-    t1, t2 = BinType("t1", 12, 5, 5), BinType("t2", 10, 6, 5)       # V = 300, 300: ties by index
+    """Two bin types of equal volume (ties by index); SKU a: X^+ = 4, 6 (q = 1, 2) in t1 and 5, 9 in t2; SKU b
+    (bar n = 1): X^+ = 5 in t1, 3 in t2; m = 2."""
+    t1, t2 = BinType("t1", 12, 5, 5), BinType("t2", 10, 6, 5)       # V = 300, 300; W * H = 25, 30
     a, b = SKU("a", 2, 1, 1, d=4, n=2, rot=False), SKU("b", 3, 1, 1, d=2, n=1, rot=False)
     inst = Instance(skus=(a, b), bin_types=(t1, t2), m=2)
     rows = [(a.item_type, (5, 5), 1, 4, 4), (a.item_type, (5, 5), 2, 6, 6),
             (a.item_type, (6, 5), 1, 5, 5), (a.item_type, (6, 5), 2, 9, 9),
             (b.item_type, (5, 5), 1, 5, 5), (b.item_type, (6, 5), 1, 3, 3)]
     bl = BlockLengths(inst, rows)
-    sol = run(inst, bl, "input", "first_fit", "cheapest")
-    # a2 -> t1 (R=6); a2 -> new t1 (R=6); b1 -> bin 0 (R=1); b1 -> bin 1 (R=1)
+    prep = Prepared(inst, bl, [0.5, 0.5])
+    # cheapest: a -> (t1, 2) (V/q = 150, tie with t2 broken by index); b -> (t1, 1)
+    # densest: a -> (t1, 2) (25 * 6 / 2 = 75 < 25 * 4 = 100, 30 * 9 / 2, 30 * 5); b -> (t2, 1) (30 * 3 < 25 * 5)
+    # largest: t1 for both SKUs (equal volumes, smaller index), with the largest group that fits in it
+    assert [prep.opening_table(r)[0] for r in ("cheapest", "largest", "densest")] == [[0, 0, 0], [0, 0, 0], [0, 0, 1]]
+    assert [prep.opening_table(r)[1] for r in ("cheapest", "largest", "densest")] == [[1, 2, 1]] * 3
+    sol = run(inst, bl, "input", "first_fit", "cheapest", prep=prep)
+    # a: new (t1, 2), R = 6; a: new (t1, 2) (bin 0 holds a), R = 6; b -> bin 0 (R = 1, full); b -> bin 1
     assert sol.bins == [("t1", [("a", 2), ("b", 1)]), ("t1", [("a", 2), ("b", 1)])] and sol.cost == 600
-    sol = run(inst, bl, "interleaved", "next_fit", "largest")
-    # order a2, b1, a2, b1: a2 -> t1 (tie in volume, smaller index), b1 -> same bin (now full), a2 -> new t1, b1 -> it
-    assert sol.bins == [("t1", [("a", 2), ("b", 1)]), ("t1", [("a", 2), ("b", 1)])]
-    sol = run(inst, bl, "input", "next_fit", "cheapest")
-    # order a2, a2, b1, b1: a2 -> t1; a2 -> new t1 (same SKU); b1 -> bin 1; b1 -> new bin (bin 1 holds b), whose
-    # type is reduced from t1 to t1 (t2 has the same volume but a larger index)
-    assert sol.bins == [("t1", [("a", 2)]), ("t1", [("a", 2), ("b", 1)]), ("t1", [("b", 1)])]
+    sol = run(inst, bl, "input", "next_fit", "densest", prep=prep)
+    # a: new (t1, 2); a: new (t1, 2); b -> bin 1 (R = 1); b: bin 1 holds b, new (t2, 1), reduced to t1 (same volume,
+    # smaller index)
+    assert sol.bins == [("t1", [("a", 2)]), ("t1", [("a", 2), ("b", 1)]), ("t1", [("b", 1)])] and sol.cost == 900
+    # decreasing order: rho_a = min(4/12, 5/10) = 1/3 > rho_b = min(5/12, 3/10) = 3/10, so a comes first
+    assert prep.sku_order("decreasing") == [0, 1]
+
+
+def test_group_size_at_placement():
+    """One bin type (L = 10, W = H = 1, V = 10), m = 3; SKU a: one item of length 6; SKU c: 5 items of length 2,
+    X^+ = 2q. Input order, first fit, cheapest: a opens a bin (R = 4); c gets 2 items in it (the largest group that
+    fits); the other 3 items of c open a new bin with the largest group that fits (q = 3)."""
+    t = BinType("t", 10, 1, 1)
+    a, c = SKU("a", 6, 1, 1, d=1, n=1, rot=False), SKU("c", 2, 1, 1, d=5, n=5, rot=False)
+    inst = Instance(skus=(a, c), bin_types=(t,), m=3)
+    rows = [(a.item_type, (1, 1), 1, 6, 6)] + [(c.item_type, (1, 1), q, 2 * q, 2 * q) for q in range(1, 6)]
+    bl = BlockLengths(inst, rows)
+    for opening in ("cheapest", "largest", "densest", "priced"):
+        sol = run(inst, bl, "input", "first_fit", opening, alpha=[0.3])
+        if opening == "cheapest":
+            assert sol.bins == [("t", [("a", 1), ("c", 2)]), ("t", [("c", 3)])] and sol.cost == 20
+        else:
+            # largest: the only type, with the largest group; densest: V X/(L q) = 2 for every q of c, so the
+            # largest q wins the tie; priced: (0.3 * 2q + 0.7 * 10/3)/q decreases in q
+            assert sol.bins == [("t", [("a", 1), ("c", 2)]), ("t", [("c", 3)])]
+    sol = run(inst, bl, "input", "best_fit", "cheapest")
+    assert sol.bins == [("t", [("a", 1), ("c", 2)]), ("t", [("c", 3)])]
 
 
 # ------------------------------------------------------------------------------------------ with real blocks
@@ -182,7 +238,7 @@ def test_heuristics_with_blocks():
                 for q in range(1, len(lst))]
         rows = [(it, sec, q, a, a if q == 1 else b) for it, sec, q, a, b in rows]
         for bl in (BlockLengths.from_results(inst, blocks), BlockLengths(inst, rows)):
-            prep = Prepared(inst, bl)
+            prep = Prepared(inst, bl, rand_alpha(rng, len(inst.bin_types)))
             for h in HEURISTICS:
                 sol = construct(prep, *h)
                 validate(inst, bl, sol)
@@ -195,7 +251,7 @@ def test_empty_bins_never_and_reduction_cost():
     rng = random.Random(7)
     for _ in range(100):
         inst, rows, _ = synthetic(rng, max_skus=20, max_d=30)
-        prep = Prepared(inst, BlockLengths(inst, rows))
+        prep = Prepared(inst, BlockLengths(inst, rows), rand_alpha(rng, len(inst.bin_types)))
         for h in HEURISTICS:
             sol = construct(prep, *h)
             assert all(gs for _, gs in sol.bins)

@@ -2,8 +2,9 @@
 """Runs one small instance of the experiments on small instances (design of the experiments, Sections 3 and 4).
 
 Steps, in this order: read the instance and its block lengths (which must all be exact) and check them against the
-manifest; run the eighteen constructive heuristics and validate their solutions; compute the lower bound z^LB with
-the lower block lengths; take the best heuristic solution (ties broken by the order of bindim.heuristics.HEURISTICS)
+manifest; compute the lower bound z^LB with the lower block lengths (equal to the upper ones here); run the
+thirty-six constructive heuristics, the priced rule with the weights of the bound, and validate their solutions;
+take the best heuristic solution (ties broken by the order of bindim.heuristics.HEURISTICS)
 as starting solution and z^UB, and the candidate bins |J_t| by equation (9); count the size of model (10)-(16);
 solve its linear relaxation and the model itself, from the starting solution; validate the final solution
 (Definition 4.4, cost); check the three-dimensional arrangement of up to --check3d random bins of the final solution
@@ -42,7 +43,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 from bindim.block import Inconsistency, SolverIncomplete, algorithm1                    # noqa: E402
 from bindim.data import Instance, PackedBin, PlacedItem, SKU, fits_some_bin, load_instance  # noqa: E402
-from bindim.heuristics import HEURISTICS, Prepared, construct, validate                  # noqa: E402
+from bindim.heuristics import HEURISTICS, OPENINGS, Prepared, construct, validate         # noqa: E402
 from bindim.lengths import INF, LOWER, UPPER, BlockLengths, read_rows                    # noqa: E402
 from bindim.lower_bound import lower_bound                                               # noqa: E402
 from bindim.milp1d import check_1d, model_size, num_candidate_bins, run_milp, solve_lp_relaxation  # noqa: E402
@@ -128,6 +129,29 @@ def check3d_exact(inst, lengths, sol, k, rng, solver, threads, time_limit, max_n
                        bin_types=inst.bin_types, m=inst.m)
         validate_solution(sub, bins)
     return len(bins), skipped
+
+
+def run_all_heuristics(inst, lengths, alpha, Vitems):
+    """The thirty-six heuristics, each solution validated. Returns (one record per heuristic, (heuristic, solution)
+    of the cheapest solution with ties by the order of HEURISTICS, seconds to prepare the shared data)."""
+    t0 = time.time()
+    prep = Prepared(inst, lengths, alpha)
+    for rule in OPENINGS:
+        prep.opening_table(rule)
+    prep_sec = round(time.time() - t0, 3)
+    heur, best = [], None
+    for h in HEURISTICS:
+        t0 = time.time()
+        sol = construct(prep, *h)
+        sec = time.time() - t0
+        if validate(inst, lengths, sol) != sol.cost:
+            raise RuntimeError(f"{':'.join(h)}: cost mismatch")
+        heur.append(dict(order=h[0], rule=h[1], opening=h[2], cost=sol.cost, bins=len(sol.bins),
+                         groups=sum(len(gs) for _, gs in sol.bins), eta=float(Fraction(Vitems, sol.cost)),
+                         seconds=round(sec, 3)))
+        if best is None or sol.cost < best[1].cost:
+            best = (h, sol)
+    return heur, best, prep_sec
 
 
 def solution_json(sol):
@@ -216,32 +240,17 @@ def main(argv=None):
     print(f"{name}: {len(inst.skus)} SKUs, {rec['items']} items, {rec['item_types']} item types, |F| = {len(X)}",
           flush=True)
 
-    # ---- heuristics
-    t0 = time.time()
-    prep = Prepared(inst, lengths)
-    rec["groups"] = len(prep.g_sku)
-    rec["prepare_seconds"] = round(time.time() - t0, 3)
-    heur, best = [], None
-    for h in HEURISTICS:
-        t0 = time.time()
-        sol = construct(prep, *h)
-        sec = time.time() - t0
-        if validate(inst, lengths, sol) != sol.cost:
-            raise RuntimeError(f"{':'.join(h)}: cost mismatch")
-        heur.append(dict(order=h[0], rule=h[1], opening=h[2], cost=sol.cost, bins=len(sol.bins),
-                         eta=float(Fraction(Vitems, sol.cost)), seconds=round(sec, 3)))
-        if best is None or sol.cost < best[1].cost:
-            best = (h, sol)
-    rec["heuristics"] = heur
-    rec["best_heuristic"] = ":".join(best[0])
-    zH = best[1].cost
-    rec["z_H"] = zH
-
-    # ---- lower bound (lower = upper block lengths here)
+    # ---- lower bound (lower = upper block lengths here, so its weights are those of the bound with the upper ones)
     t0 = time.time()
     b = lower_bound(inst, lengths, LOWER, rtol=a.bound_rtol, max_sweeps=a.bound_sweeps)
     rec["bound"] = dict(value=b.value, unscaled=b.unscaled, gamma=b.gamma, alpha=list(b.alpha), sweeps=b.sweeps,
                         seconds=round(time.time() - t0, 3))
+
+    # ---- heuristics
+    rec["heuristics"], best, rec["prepare_seconds"] = run_all_heuristics(inst, lengths, b.alpha, Vitems)
+    rec["best_heuristic"] = ":".join(best[0])
+    zH = best[1].cost
+    rec["z_H"] = zH
     print(f"{name}: best heuristic {rec['best_heuristic']} cost {zH}, z^LB = {b.value:.6e}", flush=True)
 
     # ---- model (10)-(16): size, linear relaxation and integer model from the best heuristic solution
@@ -276,7 +285,7 @@ def main(argv=None):
             raise Inconsistency(f"z^LB = {b.value} above z^MILP = {zM}")
         if lpr.status == "optimal" and not lpr.value <= zM * (1 + 1e-9):
             raise Inconsistency(f"z^LP = {lpr.value} above z^MILP = {zM}")
-        if any(zM > h["cost"] for h in heur):
+        if any(zM > h["cost"] for h in rec["heuristics"]):
             raise Inconsistency("z^MILP above the cost of a heuristic")
         if (res.bound is not None and res.bound > zM) or (res.outcome == "optimal" and res.bound != zM):
             raise Inconsistency(f"bound {res.bound} inconsistent with z^MILP = {zM}")

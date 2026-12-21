@@ -15,7 +15,8 @@ import pytest
 from bindim.block import SolverIncomplete, algorithm1
 from bindim.data import load_instance
 from bindim.heuristics import HEURISTICS, Prepared, construct
-from bindim.lengths import BlockLengths, read_rows
+from bindim.lengths import UPPER, BlockLengths, read_rows
+from bindim.lower_bound import lower_bound
 from bindim.milp1d import (build_model, check_1d, check_vector, model_size, num_candidate_bins, preprocess,
                            round_bound, run_milp, solve_lp_relaxation, solve_milp)
 from oracles import brute_1d
@@ -97,7 +98,7 @@ def test_model_size_matches_built_model():
 
 
 def best_heuristic(inst, lengths):
-    prep = Prepared(inst, lengths)
+    prep = Prepared(inst, lengths, lower_bound(inst, lengths, UPPER).alpha)
     best = None
     for h in HEURISTICS:
         sol = construct(prep, *h)
@@ -254,7 +255,7 @@ def test_run_small_and_aggregate(tmp_path):
         X = {(s.id, q, t.id): bl.X(s, q, t, "upper") for s in inst.skus for t in inst.bin_types
              for q in range(1, s.nbar + 1) if bl.X(s, q, t, "upper") != float("inf")}
         m = rec["milp"]
-        assert rec["skus"] == e["skus"] and len(rec["heuristics"]) == 18 and rec["F"] == len(X)
+        assert rec["skus"] == e["skus"] and len(rec["heuristics"]) == len(HEURISTICS) and rec["F"] == len(X)
         assert m["outcome"] == "optimal" and m["cost"] == m["bound"] == brute_1d(inst, X)
         assert rec["bound"]["value"] <= m["cost"] <= rec["z_H"] == min(h["cost"] for h in rec["heuristics"])
         assert rec["lp"]["status"] == "optimal" and rec["lp"]["value"] <= m["cost"] * (1 + 1e-9)
@@ -282,7 +283,8 @@ def test_run_small_and_aggregate(tmp_path):
     assert len(rows) == 4 and all(row["outcome"] == "optimal" and float(row["b"]) >= 0 for row in rows)
     with open(ana / "heuristics_DS-3.csv") as f:
         hrows = list(csv.DictReader(f))
-    assert len(hrows) == 4 * 18 and all(float(h["g"]) >= 0 and float(h["a"]) >= float(h["g"]) - 1e-12 for h in hrows)
+    assert len(hrows) == 4 * len(HEURISTICS)
+    assert all(float(h["g"]) >= 0 and float(h["a"]) >= float(h["g"]) - 1e-12 for h in hrows)
     for row in rows:                                   # 1 + a = (1 + g)(1 + b) for the best heuristic
         a, g, b = float(row["a_best"]), float(row["g_best"]), float(row["b"])
         assert abs((1 + a) - (1 + g) * (1 + b)) < 1e-12
@@ -291,3 +293,50 @@ def test_run_small_and_aggregate(tmp_path):
     assert [(int(x["n"]), int(x["optimal"]), int(x["missing"])) for x in tb] == [(2, 2, 0), (3, 2, 0)]
     for k in "ABCD":
         assert (ana / f"table_{k}.tex").exists() and (ana / f"table_{k}.csv").exists()
+    # heuristics computed again (the same version here, so the same costs) and their comparison
+    hcmd = [sys.executable, os.path.join(ROOT, "scripts", "heuristics_small.py"), "--instances", str(out),
+            "--dataset", "DS-3", "--all", "--threads", "1", "--check3d", "3", "--solver", "highs"]
+    r = subprocess.run(hcmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    hdir = out / "DS-3" / "heuristics"
+    for e in man["instances"]:
+        with open(runs / f"{e['name']}.json") as f:
+            old = json.load(f)
+        with open(hdir / f"{e['name']}.json") as f:
+            new = json.load(f)
+        with open(hdir / f"{e['name']}_best.json") as f:
+            bins = json.load(f)
+        assert [h["cost"] for h in new["heuristics"]] == [h["cost"] for h in old["heuristics"]]
+        assert new["z_H"] == old["z_H"] and new["alpha"] == old["bound"]["alpha"]
+        assert new["check3d"] == dict(checked=min(3, len(bins)), skipped=0)
+    r = subprocess.run(hcmd, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.count("already done") == 4
+    # a heuristic cheaper than a (forged) optimal cost is an inconsistency, and nothing is written
+    name0 = man["instances"][0]["name"]
+    with open(runs / f"{name0}.json") as f:
+        saved = f.read()
+    forged = json.loads(saved)
+    forged["milp"].update(cost=forged["z_H"] + forged["milp"]["gcd"], bound=None, bound_raw=None)
+    (runs / f"{name0}.json").write_text(json.dumps(forged))
+    os.remove(hdir / f"{name0}.json")
+    r = subprocess.run(hcmd[:6] + ["--index", "0", "--check3d", "0", "--solver", "highs"], capture_output=True,
+                       text=True)
+    assert r.returncode != 0 and "Inconsistency" in r.stderr and not (hdir / f"{name0}.json").exists()
+    (runs / f"{name0}.json").write_text(saved)
+    r = subprocess.run(hcmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    ana2 = tmp_path / "analysis_new"
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "compare_small.py"), "--instances", str(out),
+                        "--out", str(ana2), "--datasets", "DS-3"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(ana2 / "table_H.csv") as f:
+        th = list(csv.DictReader(f))
+    assert [(int(x["n"]), int(x["instances"]), int(x["optimal"])) for x in th] == [(2, 2, 2), (3, 2, 2)]
+    assert all(float(x["improvement_median"]) == 0 and float(x["g_best_after_median"]) >= 0 for x in th)
+    with open(ana2 / "heuristics_new_DS-3.csv") as f:
+        hn = list(csv.DictReader(f))
+    assert len(hn) == 4 * len(HEURISTICS) and all(float(h["g"]) == float(h["g_lo"]) == float(h["g_hi"]) >= 0
+                                                  for h in hn)
+    with open(ana2 / "table_C_new.csv") as f:
+        assert len(list(csv.DictReader(f))) == len(HEURISTICS)
+    assert (ana2 / "missing_new.txt").read_text() == ""

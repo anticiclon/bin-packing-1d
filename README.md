@@ -12,7 +12,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `bindim/block.py` | block lengths λ_s(q, W, H): bounds (layers and 3D guillotine construction), 0-1 model, Algorithm 1 | Sections 4.2–4.3 |
 | `bindim/milp1d.py` | X\*\_{s,q,t}, z^UB, \|J_t\|, MILP (size, starting solution, time limit, linear relaxation), reconstruction in 3D | Section 4.3, Section 6 |
 | `bindim/lengths.py` | bounds λ^-_s ≤ λ_s ≤ λ^+_s, lower and upper block lengths X^-, X^+ | heuristics, Section 2 |
-| `bindim/heuristics.py` | the eighteen constructive heuristics (Algorithm 2) and their independent check | heuristics, Section 3 |
+| `bindim/heuristics.py` | the thirty-six constructive heuristics (Algorithm 2), with group sizes chosen at placement, and their independent check | heuristics, Section 3 |
 | `bindim/lower_bound.py` | lower bound from two-resource prices, scaled by the largest pattern price | heuristics, Section 4 |
 | `tests/` | test suite and independent oracles (`oracles.py`) | |
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |
@@ -22,11 +22,14 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/make_small_instances.py` | small instances drawn from the datasets | small instances, Section 2 |
 | `scripts/run_small.py` | heuristics, lower bound, MILP and its linear relaxation on one small instance | small instances, Sections 3–4 |
 | `scripts/aggregate_small.py` | tables and figures of the experiments on small instances | small instances, Section 5 |
+| `scripts/heuristics_small.py` | the heuristics computed again on one small instance, checked against its result | |
+| `scripts/compare_small.py` | the heuristics computed again against the optima and bounds of the small instances | |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
 | `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
 | `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
 | `euler/make_small_instances.pbs` | job for `make_small_instances.py` on Euler | |
 | `euler/run_small.pbs` | array job for `run_small.py` on Euler, one subjob per small instance | |
+| `euler/heuristics_small.pbs` | array job for `heuristics_small.py` on Euler, one subjob per small instance | |
 
 A bin type has a length `L` along its front opening (axis X), a depth `W` (axis Y) and a height `H` (axis Z).
 In the code and in the result files, `W` is the depth, written D in the paper, so the cross-sections are
@@ -68,7 +71,8 @@ takes the first n SKUs, n = 5, 10, 20, 40, 80, so that the instances of a replic
 the rows of its SKUs in the dataset file, the complete catalog of bin types and m = 4, and its exact block lengths
 are copied to `results/small/<DS>/instances/`; `manifest_<DS>.json` records the seeds, the SKUs and the checksums.
 
-`scripts/run_small.py` processes one instance: the eighteen heuristics, the lower bound, the size of the MILP with
+`scripts/run_small.py` processes one instance: the lower bound, the thirty-six heuristics (the priced rule with
+the weights of the bound), the size of the MILP with
 |J_t| from the cost of the best heuristic solution, its linear relaxation and the MILP from that solution, with time
 limits (3600 s each) and a limit on the nonzeros (5e7, above which the model is not built). Unlike the complete
 method, the MILP reports its outcome (`optimal`, `time_limit`, `too_large` or `failure`) with the best solution and
@@ -90,6 +94,18 @@ The index i of a subjob selects the size number ⌊i/10⌋ and the replicate (i 
 writes one row per instance and per heuristic, Tables A–D of the design (CSV and LaTeX rows), Figures A–B (with
 `--figures`, which needs matplotlib) and the list of the instances without results.
 
+After a change of the heuristics, `scripts/heuristics_small.py` runs them again on an instance that already has a
+result of `run_small.py`, without solving the model again: it recomputes the lower bound (which must equal the
+recorded one), runs the heuristics, validates their solutions, checks that none costs less than z^LB, the bound of
+the solver or the optimum, and rebuilds up to 5 random bins of the best solution in three dimensions. The results go
+to `results/small/<DS>/heuristics/`. `scripts/compare_small.py` then gives, per heuristic, the gaps to the optimum
+(or the interval that contains it) and, per dataset and number of SKUs, the best heuristic before and after.
+
+```bash
+qsub -v DATASET=DS-1 -J 0-49 euler/heuristics_small.pbs           # the same for DS-2, DS-3, DS-4
+python3 scripts/compare_small.py --instances results/small --out results/small/analysis_new
+```
+
 ## Tests
 
 ```bash
@@ -101,8 +117,8 @@ with itself without bounds, without the meet-in-the-middle reduction and without
 cross-sections, and with HiGHS. It checks the properties proven in the paper (monotonicity, Lemma 4.2,
 bounds, symmetries, scaling). The MILP is compared with dynamic programming over the demands, and the whole
 decomposition with a direct three-dimensional MILP (Theorem 4.1). The validator is tested on deliberately
-invalid solutions. The eighteen heuristics are compared, bin by bin, with a direct implementation that scans all
-open bins; the prices are compared with exact rational arithmetic, their admissibility is checked on all patterns,
+invalid solutions. The thirty-six heuristics are compared, bin by bin and group by group, with a direct
+implementation that scans all open bins and all the pairs of the opening rules in rational arithmetic; the prices are compared with exact rational arithmetic, their admissibility is checked on all patterns,
 the largest pattern price with enumeration, and the bound with the optimum and with the linear relaxation of the
 pattern formulation. For the experiments on small instances, the size of the MILP counted in advance is compared
 with the model built, the MILP with and without starting solution with dynamic programming, and the scripts are run
