@@ -101,9 +101,11 @@ class ImproveResult:
     start_cost: int
     history: list = field(default_factory=list)      # [(seconds, cost)] at the start and after every replacement
     parts: list = field(default_factory=list)        # one dict per part solved
-    skipped: int = 0                                 # seeds whose own model exceeds nu
-    stopped: str = ""                                # "examined" (every bin examined) or "time"
+    skipped: int = 0                                 # seeds whose own model exceeds the limit of their round
+    stopped: str = ""                                # "examined", "time" or "cap" (see improve)
     seconds: float = 0.0
+    rounds: int = 1                                  # rounds started (the limit is multiplied at each new one)
+    nu_final: int = 0                                # size limit of the last round
 
 
 class _Search:
@@ -141,6 +143,10 @@ class _Search:
     def examine(self, k):
         self._drop(self.open_order, k)
 
+    def reset(self):
+        """Mark every bin as not examined."""
+        self.open_order = list(self.order)
+
     def remove(self, k):
         self._drop(self.order, k)
         self._drop(self.open_order, k)
@@ -177,25 +183,51 @@ class _Search:
                 near |= self.sku_bins[sid] - inside
 
 
-def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.monotonic):
+def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.monotonic, nu_factor=2, nu_cap=None):
     """Algorithm 3 from the solution `start` (Solution1D, valid with the upper block lengths) with the prices of
-    bound_prices, the size limit nu (nonzero coefficients), the time limit tau per part and the total time limit T
-    (seconds). Returns an ImproveResult; the final solution is checked against Definition 4.4."""
+    bound_prices, the initial size limit nu (nonzero coefficients), the time limit tau per part and the total time
+    limit T (seconds). When every bin is examined, time remains and the model of the original instance with
+    z^UB = c(S) has more than the current limit of nonzeros, the limit is multiplied by nu_factor and every bin is
+    marked as not examined (a new round); otherwise the search stops. nu_factor = 1 keeps the limit fixed and stops
+    at the end of the first round. The limit is never raised above nu_cap (None: no cap), so that no model larger
+    than nu_cap is built. Stops: "examined" (every bin examined, with a fixed limit or with the whole instance within
+    the limit), "time" (T used) or "cap" (every bin examined, the whole instance above the limit and the limit at
+    nu_cap). Returns an ImproveResult; the final solution is checked against Definition 4.4."""
+    if nu_factor < 1 or int(nu_factor) != nu_factor:
+        raise ValueError("nu_factor must be a positive integer")
     t0 = clock()
     Xfull = XView(inst, lengths, UPPER)
     check_1d(inst, Xfull, start)
     S = _Search(inst, start, prices)
     if S.cost() != start.cost:
         raise AssertionError("the cost of the starting solution differs from its bins")
-    res = ImproveResult(solution=None, start_cost=start.cost, history=[(0.0, start.cost)])
+    res = ImproveResult(solution=None, start_cost=start.cost, history=[(0.0, start.cost)], nu_final=nu)
+    lim = [nu]                                                      # size limit of the current round
 
     def fits(keys):
-        return part_size(inst, lengths, S.bins, keys) <= nu
+        return part_size(inst, lengths, S.bins, keys) <= lim[0]
 
     while True:
-        if not S.open_order:
-            res.stopped = "examined"
-            break
+        if not S.open_order:                                        # end of a round
+            if nu_factor == 1:
+                res.stopped = "examined"
+                break
+            if T - (clock() - t0) <= 0:
+                res.stopped = "time"
+                break
+            if part_size(inst, lengths, S.bins, list(S.bins)) <= lim[0]:
+                res.stopped = "examined"
+                break
+            if nu_cap is not None and lim[0] >= nu_cap:
+                res.stopped = "cap"
+                break
+            lim[0] *= int(nu_factor)
+            if nu_cap is not None:
+                lim[0] = min(lim[0], int(nu_cap))
+            S.reset()
+            res.rounds += 1
+            res.nu_final = lim[0]
+            continue
         left = T - (clock() - t0)
         if left <= 0:
             res.stopped = "time"
@@ -214,7 +246,7 @@ def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.mono
         check_1d(sub, Xs, startB)                                   # Proposition 3: the part solves I(B)
         left = T - (clock() - t0)
         r = run_milp(sub, Xs, J, start=startB, threads=threads, time_limit=max(min(tau, left), 0.0))
-        info = dict(seconds=round(clock() - t0, 3), bins=len(part), skus=len(sub.skus),
+        info = dict(seconds=round(clock() - t0, 3), round=res.rounds, nu=lim[0], bins=len(part), skus=len(sub.skus),
                     items=sum(s.d for s in sub.skus), nonzeros=r.size.nonzeros, outcome=r.outcome,
                     solve_seconds=round(r.solve_seconds or 0.0, 3), start_cost=cB, found=None, improved=False,
                     message=r.message if r.outcome in ("failure", "too_large") else None)

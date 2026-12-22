@@ -8,13 +8,15 @@ optimality, and the upper end (z^I - z^low)/z^low otherwise.
 
 Writes to --out:
   improve_<DS>.csv   one row per instance: start cost (best heuristic), final cost, gaps, parts solved, improved
-                     and solved to optimality, time of the last replacement, how it stopped
+                     and solved to optimality, rounds and final size limit, time of the last replacement, how it
+                     stopped
   table_I.csv        per dataset and number of SKUs: instances, optimal instances, median g of the start and of
                      the final solution (optimal instances), median improvement (start - final)/final, instances
                      where the final solution is cheaper than the solution of the model of the whole instance or
                      equal to it, median upper end of the final gap, median number of parts, share of the parts
                      solved to optimality within the time limit per part, parts whose model failed (none expected),
-                     median time of the last replacement
+                     median number of rounds, median time of the last replacement, instances stopped by the total
+                     time limit and by the cap on the size limit
   missing_improve.txt  instances without a result of improve_small.py
 Usage: python scripts/compare_improve.py --instances results/small --out results/small/analysis_improve
 """
@@ -76,11 +78,13 @@ def main(argv=None):
                        g_final=(zI - zM) / zM if opt else None, g_final_hi=(zI - zlow) / zlow,
                        improvement=(z0 - zI) / zI, parts=imp["parts_solved"], parts_improved=imp["parts_improved"],
                        parts_optimal=imp["parts_optimal"], parts_failure=imp["parts_failure"],
-                       seeds_skipped=imp["seeds_skipped"],
+                       seeds_skipped=imp["seeds_skipped"], rounds=imp["rounds"],
+                       nu_final=imp["nu_final"],
                        last_replacement=last, stopped=imp["stopped"], seconds=imp["seconds"])
             rows.append(row)
             c = cells.setdefault(e["n"], dict(inst=0, opt=0, g0=[], gI=[], impr=[], below=0, equal=0, hi=[],
-                                              parts=[], popt=0, ptot=0, fail=0, last=[]))
+                                              parts=[], popt=0, ptot=0, fail=0, rounds=[], last=[], by_time=0,
+                                              by_cap=0))
             c["inst"] += 1
             c["impr"].append(row["improvement"])
             c["hi"].append(row["g_final_hi"])
@@ -88,6 +92,9 @@ def main(argv=None):
             c["popt"] += imp["parts_optimal"]
             c["ptot"] += imp["parts_solved"]
             c["fail"] += imp["parts_failure"]
+            c["rounds"].append(imp["rounds"])
+            c["by_time"] += imp["stopped"] == "time"
+            c["by_cap"] += imp["stopped"] == "cap"
             c["last"].append(last)
             if opt:
                 c["opt"] += 1
@@ -106,8 +113,9 @@ def main(argv=None):
                               equal_to_model=c["equal"], g_final_hi_median=med(c["hi"]),
                               parts_median=med(c["parts"]),
                               parts_optimal_share=c["popt"] / c["ptot"] if c["ptot"] else None,
-                              parts_failure=c["fail"],
-                              last_replacement_median=med(c["last"])))
+                              parts_failure=c["fail"], rounds_median=med(c["rounds"]),
+                              last_replacement_median=med(c["last"]), stopped_by_time=c["by_time"],
+                              stopped_by_cap=c["by_cap"]))
         print(f"{ds}: {sum(c['inst'] for c in cells.values())} instances compared", flush=True)
     if rowsI:
         write_csv(os.path.join(a.out, "table_I.csv"), list(rowsI[0]), rowsI)

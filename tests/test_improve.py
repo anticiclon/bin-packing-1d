@@ -60,6 +60,10 @@ def test_prices_and_slacks():
         assert min(S.slack.values()) >= -1e-9 * vmax
         assert sum(S.slack.values()) == pytest.approx(sol.cost - b.value, rel=1e-9, abs=1e-9 * vmax)
         assert [k for _, k in S.order] == sorted(S.bins, key=lambda k: (-S.slack[k], k))
+        for k in rng.sample(sorted(S.bins), rng.randint(0, len(S.bins))):
+            S.examine(k)
+        S.reset()
+        assert S.open_order == S.order and S.open_order is not S.order
 
 
 def naive_grow(bins, slack, seed, fits):
@@ -102,12 +106,13 @@ def test_growth_rule():
 
 def test_improve_whole_instance():
     """With no size limit the first part holds every bin, so the search reaches the optimum, then examines every
-    bin; the costs recorded decrease."""
+    bin and stops after one round, the whole instance being within the limit; the costs recorded decrease."""
     rng = random.Random(14)
     for _ in range(25):
         inst, bl, b, sol = case(rng, max_skus=4, max_d=4)
         res = improve(inst, bl, sol, bound_prices(inst, bl, b), nu=10 ** 12, tau=60, T=600)
         assert res.stopped == "examined" and res.solution.cost == brute_1d(inst, upper_X(inst, bl))
+        assert res.rounds == 1 and res.nu_final == 10 ** 12 and {p["round"] for p in res.parts} == {1}
         assert all(p["outcome"] == "optimal" and p["bins"] >= 1 for p in res.parts)
         costs = [c for _, c in res.history]
         assert costs[0] == sol.cost and all(x > y for x, y in zip(costs, costs[1:]))
@@ -115,21 +120,72 @@ def test_improve_whole_instance():
 
 
 def test_improve_small_parts():
-    """With a small size limit: every part is within the limit, a replacement lowers the cost, the final solution is
-    valid and every bin ends examined; with no time the solution is the starting one."""
+    """With a small fixed size limit (factor 1): every part is within the limit, a replacement lowers the cost, the
+    final solution is valid and every bin ends examined after one round; with no time the solution is the starting
+    one. With the limit doubled at each new round, the first round is the same, and the search ends either with the
+    whole instance within the limit of its last round or when the time is used."""
     rng = random.Random(15)
     for _ in range(25):
         inst, bl, b, sol = case(rng, max_skus=8, max_d=8)
         pi = bound_prices(inst, bl, b)
         single = sorted(part_size(inst, bl, dict(enumerate(sol.bins)), [k]) for k in range(len(sol.bins)))
         nu = min(single[len(single) // 2] * 3, 1500)
-        res = improve(inst, bl, sol, pi, nu=nu, tau=30, T=600)
-        assert res.stopped == "examined" and res.solution.cost <= sol.cost
+        res = improve(inst, bl, sol, pi, nu=nu, tau=30, T=600, nu_factor=1)
+        assert res.stopped == "examined" and res.solution.cost <= sol.cost and res.rounds == 1 and res.nu_final == nu
         check_1d(inst, XView(inst, bl, UPPER), res.solution)
-        assert all(p["nonzeros"] <= nu for p in res.parts)
+        assert all(p["nonzeros"] <= nu and p["nu"] == nu and p["outcome"] == "optimal" for p in res.parts)
         assert all((p["found"] is not None and p["found"] < p["start_cost"]) == p["improved"] for p in res.parts)
-        assert res.skipped == sum(1 for x in single if x > nu) or res.parts            # skipped seeds of the start
         costs = [c for _, c in res.history]
         assert costs[-1] == res.solution.cost and all(x > y for x, y in zip(costs, costs[1:]))
         r0 = improve(inst, bl, sol, pi, nu=nu, tau=30, T=0)
         assert r0.stopped == "time" and not r0.parts and r0.solution.bins == [tuple(x) for x in sol.bins]
+        assert r0.rounds == 1
+        # the limit doubled at each new round
+        r2 = improve(inst, bl, sol, pi, nu=nu, tau=30, T=600)
+        check_1d(inst, XView(inst, bl, UPPER), r2.solution)
+        first = [p for p in r2.parts if p["round"] == 1]
+        key = ("bins", "skus", "nonzeros", "outcome", "start_cost", "found", "improved")
+        assert [[p[k] for k in key] for p in first] == [[p[k] for k in key] for p in res.parts]
+        assert r2.solution.cost <= res.solution.cost and r2.nu_final == nu * 2 ** (r2.rounds - 1)
+        assert all(p["nu"] == nu * 2 ** (p["round"] - 1) and p["nonzeros"] <= p["nu"] for p in r2.parts)
+        assert [p["round"] for p in r2.parts] == sorted(p["round"] for p in r2.parts)
+        assert all(p["outcome"] == "optimal" for p in r2.parts)
+        if r2.stopped == "examined":
+            whole = dict(enumerate(r2.solution.bins))
+            assert part_size(inst, bl, whole, sorted(whole)) <= r2.nu_final
+            assert r2.parts[-1]["bins"] == len(r2.solution.bins) and not r2.parts[-1]["improved"]
+        else:
+            assert r2.stopped == "time"
+
+
+def test_improve_doubling_reaches_the_whole_instance():
+    """From a limit below the size of every seed, the first rounds only skip seeds and double the limit, until the
+    parts grow; the search ends with the whole instance within the limit, its last part being the whole solution,
+    solved to optimality, so the final cost is the optimum."""
+    rng = random.Random(16)
+    for _ in range(25):
+        inst, bl, b, sol = case(rng, max_skus=4, max_d=4)
+        res = improve(inst, bl, sol, bound_prices(inst, bl, b), nu=1, tau=60, T=600)
+        assert res.stopped == "examined" and res.rounds > 1 and res.nu_final == 2 ** (res.rounds - 1)
+        assert res.skipped >= len(sol.bins)                         # every seed of the first round is skipped
+        last = res.parts[-1]
+        assert last["bins"] == len(res.solution.bins) and last["outcome"] == "optimal" and not last["improved"]
+        assert res.solution.cost == brute_1d(inst, upper_X(inst, bl))
+        whole = dict(enumerate(res.solution.bins))
+        assert part_size(inst, bl, whole, sorted(whole)) <= res.nu_final
+
+
+def test_improve_cap_on_the_limit():
+    """The limit is not raised above nu_cap: from 1 with the cap 5 the limits are 1, 2, 4 and 5, and the search stops
+    with "cap" since every seed exceeds 5 nonzeros; with a cap above the whole instance the search is unchanged."""
+    rng = random.Random(17)
+    for _ in range(10):
+        inst, bl, b, sol = case(rng, max_skus=4, max_d=4)
+        pi = bound_prices(inst, bl, b)
+        res = improve(inst, bl, sol, pi, nu=1, tau=60, T=600, nu_cap=5)
+        assert res.stopped == "cap" and res.rounds == 4 and res.nu_final == 5 and not res.parts
+        assert res.skipped == 4 * len(sol.bins) and res.solution.cost == sol.cost
+        free = improve(inst, bl, sol, pi, nu=1, tau=60, T=600)
+        big = improve(inst, bl, sol, pi, nu=1, tau=60, T=600, nu_cap=10 ** 12)
+        assert (big.stopped, big.rounds, big.nu_final, big.solution.cost) == (free.stopped, free.rounds,
+                                                                              free.nu_final, free.solution.cost)

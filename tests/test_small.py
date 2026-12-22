@@ -365,6 +365,7 @@ def test_run_small_and_aggregate(tmp_path):
             nstart = len(json.load(f))
         assert imp["parts_optimal"] == imp["parts_solved"] and imp["parts"][0]["bins"] == nstart
         assert imp["history"][0] == [0.0, heur["z_H"]] and imp["history"][-1][1] == imp["cost"]
+        assert imp["rounds"] == 1 and imp["nu_final"] == 1000000000 and imp["settings"]["nu_factor"] == 2
         assert imp["check3d"] == dict(checked=min(2, len(bins)), skipped=0)
     r = subprocess.run(icmd, capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout.count("already done") == 4
@@ -395,3 +396,22 @@ def test_run_small_and_aggregate(tmp_path):
     with open(ana3 / "improve_DS-3.csv") as f:
         assert len(list(csv.DictReader(f))) == 4
     assert (ana3 / "missing_improve.txt").read_text() == ""
+    assert all(float(x["rounds_median"]) == 1 and int(x["stopped_by_time"]) == 0 for x in ti)
+    # from a limit below the size of every seed: with a fixed limit nothing is solved; with the limit doubled at each
+    # new round the search ends with the whole instance, and so at the optimum
+    with open(runs / f"{name0}.json") as f:
+        zopt = json.load(f)["milp"]["cost"]
+    base = icmd[:6] + ["--index", "0", "--force", "--nu", "1", "--threads", "1", "--check3d", "1", "--solver", "highs"]
+    r = subprocess.run(base + ["--nu-factor", "1"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(idir / f"{name0}.json") as f:
+        imp = json.load(f)
+    assert imp["rounds"] == 1 and imp["parts_solved"] == 0 and imp["cost"] == imp["start_cost"]
+    assert imp["seeds_skipped"] == imp["bins"] and imp["stopped"] == "examined"
+    r = subprocess.run(base, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(idir / f"{name0}.json") as f:
+        imp = json.load(f)
+    assert imp["rounds"] > 1 and imp["nu_final"] == 2 ** (imp["rounds"] - 1) and imp["cost"] == zopt
+    assert imp["stopped"] == "examined" and imp["parts"][-1]["bins"] == imp["bins"]
+    assert imp["parts"][-1]["outcome"] == "optimal" and imp["parts_failure"] == 0

@@ -5,19 +5,22 @@ result of scripts/run_small.py on that instance (z^LB, the bound of the solver z
 
 Steps: read the instance, its block lengths and the result of run_small.py (as heuristics_small.py does, with the
 lower bound recomputed and checked against the recorded z^LB); read the best heuristic solution; take the prices of
-the bound; run Algorithm 3 with the size limit --nu, the time limit per part --part-time-limit and the total time
-limit --time-limit; check that the final solution costs no less than z^LB, z^B and z*; and check the
-three-dimensional arrangement of up to --check3d random bins of the final solution with blocks recomputed by
-Algorithm 1. A failed check raises an exception and nothing is written.
+the bound; run Algorithm 3 with the initial size limit --nu, multiplied by --nu-factor at each new round (1: a
+fixed limit) but never above --nu-cap, the time limit per part --part-time-limit and the total time limit
+--time-limit; check that the final solution costs no less than z^LB, z^B and z*; and check the three-dimensional
+arrangement of up to --check3d random bins of the final solution with blocks recomputed by Algorithm 1. A failed
+check raises an exception and nothing is written.
 
 Output in <instances>/<DS>/improve:
   <name>.json            start and final cost, the cost after every replacement with its time, one record per part
-                         (bins, SKUs, items, nonzeros, outcome, time, costs) and their counts, settings, 3D check
+                         (round and its limit, bins, SKUs, items, nonzeros, outcome, time, costs) and their counts,
+                         rounds, final limit, how the search stopped (examined, time, cap), settings, 3D check
   <name>_solution.json   the final solution: [[bin type id, [[sku id, q], ...]], ...]
 An instance whose <name>.json exists is skipped unless --force is given.
 
 Usage: python scripts/improve_small.py --instances results/small --dataset DS-2 --index 7
-       [--nu 24107] [--part-time-limit 60] [--time-limit 3600] [--threads 8] [--check3d 5]
+       [--nu 24107] [--nu-factor 2] [--nu-cap 5e7] [--part-time-limit 60] [--time-limit 3600] [--threads 8]
+       [--check3d 5]
 """
 import argparse
 import json
@@ -57,7 +60,8 @@ def process(a, folder, manifest, e):
         raise ValueError(f"{name}: the best heuristic solution does not cost z_H")
     prices = bound_prices(inst, lengths, b)
 
-    res = improve(inst, lengths, start, prices, a.nu, a.part_time_limit, a.time_limit, threads=a.threads)
+    res = improve(inst, lengths, start, prices, a.nu, a.part_time_limit, a.time_limit, threads=a.threads,
+                  nu_factor=a.nu_factor, nu_cap=int(a.nu_cap))
     z = res.solution.cost
     zLB, zB, zstar = model_bounds(old, inst)
     if z < zLB or (zB is not None and z < zB) or (zstar is not None and z < zstar):
@@ -76,9 +80,11 @@ def process(a, folder, manifest, e):
                parts_solved=len(parts), parts_improved=sum(p["improved"] for p in parts),
                parts_optimal=sum(p["outcome"] == "optimal" for p in parts),
                parts_failure=sum(p["outcome"] == "failure" for p in parts), seeds_skipped=res.skipped,
+               rounds=res.rounds, nu_final=res.nu_final,
                bins=len(res.solution.bins), parts=parts, bound=dict(value=b.value, seconds=bsec), check3d=c3,
                check3d_seconds=round(time.time() - t0, 3),
-               settings=dict(nu=a.nu, part_time_limit=a.part_time_limit, time_limit=a.time_limit,
+               settings=dict(nu=a.nu, nu_factor=a.nu_factor, nu_cap=a.nu_cap, part_time_limit=a.part_time_limit,
+                             time_limit=a.time_limit,
                              threads=a.threads, check3d=a.check3d, check3d_time_limit=a.check3d_time_limit,
                              solver_check3d=a.solver, seed=a.seed, max_nnz=a.max_nnz),
                environment=environment())
@@ -86,7 +92,8 @@ def process(a, folder, manifest, e):
     write_json(os.path.join(outdir, f"{name}_solution.json"), solution_json(res.solution))
     rec["environment"].update(seconds=round(time.time() - started, 1))
     write_json(out, rec)
-    print(f"{name}: cost {start.cost} -> {z} ({res.stopped}, {len(parts)} parts, {rec['parts_improved']} improved, "
+    print(f"{name}: cost {start.cost} -> {z} ({res.stopped}, {res.rounds} rounds, {len(parts)} parts, "
+          f"{rec['parts_improved']} improved, "
           f"{rec['parts_optimal']} optimal; MILP {old['milp']['outcome']} {old['milp']['cost']}), "
           f"{time.time() - started:.0f} s", flush=True)
     if rec["parts_failure"]:
@@ -100,7 +107,10 @@ def main(argv=None):
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--index", type=int, default=None)
     ap.add_argument("--all", action="store_true", help="every instance of the manifest")
-    ap.add_argument("--nu", type=int, default=24107, help="largest number of nonzero coefficients of a part")
+    ap.add_argument("--nu", type=int, default=24107, help="initial limit on the nonzero coefficients of a part")
+    ap.add_argument("--nu-factor", type=int, default=2, help="factor of the limit at each new round (1: fixed)")
+    ap.add_argument("--nu-cap", type=float, default=5e7,
+                    help="largest size limit (nonzeros), as the largest model of a whole instance in run_small.py")
     ap.add_argument("--part-time-limit", type=float, default=60.0, help="tau: seconds per part")
     ap.add_argument("--time-limit", type=float, default=3600.0, help="T: total seconds")
     ap.add_argument("--threads", type=int, default=8)

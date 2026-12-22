@@ -111,9 +111,11 @@ python3 scripts/compare_small.py --instances results/small --out results/small/a
 ```
 
 `scripts/improve_small.py` then applies the improvement with the exact model (Algorithm 3 of the document on the
-heuristics) to the best solution of `heuristics_small.py`: parts of at most ν nonzeros (default 24,107), each solved
-by model (10)–(16) with the upper block lengths from the bins of the part, within τ seconds (default 60) and a total
-of T seconds (default 3600). Every part and the final solution are checked against Definition 4.4, the final cost
+heuristics) to the best solution of `heuristics_small.py`: parts of at most ν nonzeros, each solved by model
+(10)–(16) with the upper block lengths from the bins of the part, within τ seconds (default 60) and a total of T
+seconds (default 3600). The limit starts at ν₀ = 24,107; when every bin has been examined and time remains, it is
+doubled and a new round begins, unless the model of the whole instance is already within the limit (the last part
+was then the whole solution) or the limit has reached 5e7 nonzeros. `--nu-factor 1` keeps the limit fixed. Every part and the final solution are checked against Definition 4.4, the final cost
 must not be below z^LB, the bound of the solver or the optimum, and up to 5 random bins of the final solution are
 rebuilt in three dimensions. The results go to `results/small/<DS>/improve/`, with one record per part (size,
 outcome, time, costs); a part whose model fails (none is expected within ν) is recorded with the message of the
