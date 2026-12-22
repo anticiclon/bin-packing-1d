@@ -40,14 +40,11 @@ from run_small import (check3d_exact, environment, exact_X, pick, run_all_heuris
                        solution_json, write_json)
 
 
-def process(a, folder, manifest, e):
+def load_case(dataset, folder, manifest, e):
+    """The result of run_small.py for the instance e of the manifest, the instance and its block lengths (checked
+    against the manifest; all exact), and the lower bound recomputed with the settings of that result, which must
+    give the recorded z^LB within a relative 1e-9. Returns (result, instance, lengths, bound, seconds of the bound)."""
     name = e["name"]
-    outdir = os.path.join(folder, "heuristics")
-    out = os.path.join(outdir, f"{name}.json")
-    if os.path.exists(out) and not a.force:
-        print(f"{name}: already done", flush=True)
-        return
-    started = time.time()
     with open(os.path.join(folder, "runs", f"{name}.json")) as f:
         old = json.load(f)
     if old["name"] != name or old["skus"] != e["skus"]:
@@ -56,16 +53,14 @@ def process(a, folder, manifest, e):
     for k, p in (("skus", sp), ("lengths", lp)):
         if sha256(p) != e["files"][k]["sha256"]:
             raise ValueError(f"{p} differs from the file recorded in the manifest")
-    inst = load_instance(sp, a.dataset, m=manifest["m"])
+    inst = load_instance(sp, dataset, m=manifest["m"])
     if [s.id for s in inst.skus] != e["skus"]:
         raise ValueError("the SKUs differ from those of the manifest")
     if fits_some_bin(inst):
         raise ValueError("some SKUs fit in no bin type")
     lengths = BlockLengths(inst, read_rows([lp]))
     exact_X(inst, lengths)                                       # all block lengths exact: lower = upper
-    Vitems = sum(s.d * s.volume for s in inst.skus)
-
-    # ---- lower bound, as in the result (lower = upper block lengths, so its weights are those of the upper ones)
+    # lower bound, as in the result (lower = upper block lengths, so its weights are those of the upper ones)
     st = old["settings"]
     t0 = time.time()
     b = lower_bound(inst, lengths, LOWER, rtol=st["bound_rtol"], max_sweeps=st["bound_sweeps"])
@@ -73,13 +68,31 @@ def process(a, folder, manifest, e):
     zLB = old["bound"]["value"]
     if abs(b.value - zLB) > 1e-9 * abs(zLB):
         raise Inconsistency(f"{name}: z^LB = {b.value!r} differs from the recorded {zLB!r}")
+    return old, inst, lengths, b, bsec
+
+
+def model_bounds(old, inst):
+    """(z^LB, z^B, z* or None) of a result of run_small.py; z^B as in scripts/aggregate_small.py."""
+    gcd = math.gcd(*(t.V for t in inst.bin_types))
+    m = old["milp"]
+    return old["bound"]["value"], solver_bound(old, gcd), (m["cost"] if m["outcome"] == "optimal" else None)
+
+
+def process(a, folder, manifest, e):
+    name = e["name"]
+    outdir = os.path.join(folder, "heuristics")
+    out = os.path.join(outdir, f"{name}.json")
+    if os.path.exists(out) and not a.force:
+        print(f"{name}: already done", flush=True)
+        return
+    started = time.time()
+    old, inst, lengths, b, bsec = load_case(a.dataset, folder, manifest, e)
+    Vitems = sum(s.d * s.volume for s in inst.skus)
 
     # ---- heuristics and checks against z^LB, z^B and z*
     heur, best, prep_sec = run_all_heuristics(inst, lengths, b.alpha, Vitems)
-    gcd = math.gcd(*(t.V for t in inst.bin_types))
     m = old["milp"]
-    zB = solver_bound(old, gcd)
-    zstar = m["cost"] if m["outcome"] == "optimal" else None
+    zLB, zB, zstar = model_bounds(old, inst)
     for h in heur:
         z, tag = h["cost"], f"{name} {h['order']}:{h['rule']}:{h['opening']}"
         if z < zLB:

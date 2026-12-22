@@ -340,3 +340,58 @@ def test_run_small_and_aggregate(tmp_path):
     with open(ana2 / "table_C_new.csv") as f:
         assert len(list(csv.DictReader(f))) == len(HEURISTICS)
     assert (ana2 / "missing_new.txt").read_text() == ""
+    # improvement with the exact model from the best heuristic solution: with no size limit the first part is the
+    # whole instance, so the final cost is the optimal one
+    icmd = [sys.executable, os.path.join(ROOT, "scripts", "improve_small.py"), "--instances", str(out), "--dataset",
+            "DS-3", "--all", "--nu", "1000000000", "--part-time-limit", "60", "--time-limit", "300", "--threads", "1",
+            "--check3d", "2", "--solver", "highs"]
+    r = subprocess.run(icmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    idir = out / "DS-3" / "improve"
+    for e in man["instances"]:
+        with open(runs / f"{e['name']}.json") as f:
+            old = json.load(f)
+        with open(hdir / f"{e['name']}.json") as f:
+            heur = json.load(f)
+        with open(idir / f"{e['name']}.json") as f:
+            imp = json.load(f)
+        with open(idir / f"{e['name']}_solution.json") as f:
+            bins = json.load(f)
+        inst = load_instance(str(out / "DS-3" / e["files"]["skus"]["path"]), "DS-3")
+        V = {t.id: t.V for t in inst.bin_types}
+        assert imp["start_cost"] == heur["z_H"] and imp["cost"] == old["milp"]["cost"] == sum(V[t] for t, _ in bins)
+        assert imp["stopped"] == "examined" and imp["parts_solved"] >= 1 and imp["parts_failure"] == 0
+        with open(hdir / f"{e['name']}_best.json") as f:
+            nstart = len(json.load(f))
+        assert imp["parts_optimal"] == imp["parts_solved"] and imp["parts"][0]["bins"] == nstart
+        assert imp["history"][0] == [0.0, heur["z_H"]] and imp["history"][-1][1] == imp["cost"]
+        assert imp["check3d"] == dict(checked=min(2, len(bins)), skipped=0)
+    r = subprocess.run(icmd, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.count("already done") == 4
+    # a final cost below a (forged) optimal cost is an inconsistency, and nothing is written
+    with open(runs / f"{name0}.json") as f:
+        saved = f.read()
+    forged = json.loads(saved)
+    forged["milp"].update(cost=forged["milp"]["cost"] + forged["milp"]["gcd"], bound=None, bound_raw=None)
+    (runs / f"{name0}.json").write_text(json.dumps(forged))
+    os.remove(idir / f"{name0}.json")
+    os.remove(idir / f"{name0}_solution.json")
+    r = subprocess.run(icmd[:6] + ["--index", "0", "--check3d", "0", "--nu", "1000000000", "--threads", "1"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "Inconsistency" in r.stderr and not (idir / f"{name0}.json").exists()
+    assert not (idir / f"{name0}_solution.json").exists()
+    (runs / f"{name0}.json").write_text(saved)
+    r = subprocess.run(icmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    ana3 = tmp_path / "analysis_improve"
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "compare_improve.py"), "--instances", str(out),
+                        "--out", str(ana3), "--datasets", "DS-3"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(ana3 / "table_I.csv") as f:
+        ti = list(csv.DictReader(f))
+    assert [(int(x["n"]), int(x["instances"]), int(x["optimal"]), int(x["equal_to_model"]),
+             int(x["cheaper_than_model"])) for x in ti] == [(2, 2, 2, 2, 0), (3, 2, 2, 2, 0)]
+    assert all(float(x["g_final_median"]) == 0 and float(x["parts_optimal_share"]) == 1 for x in ti)
+    with open(ana3 / "improve_DS-3.csv") as f:
+        assert len(list(csv.DictReader(f))) == 4
+    assert (ana3 / "missing_improve.txt").read_text() == ""

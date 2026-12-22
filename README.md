@@ -14,6 +14,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `bindim/lengths.py` | bounds λ^-_s ≤ λ_s ≤ λ^+_s, lower and upper block lengths X^-, X^+ | heuristics, Section 2 |
 | `bindim/heuristics.py` | the thirty-six constructive heuristics (Algorithm 2), with group sizes chosen at placement, and their independent check | heuristics, Section 3 |
 | `bindim/lower_bound.py` | lower bound from two-resource prices, scaled by the largest pattern price | heuristics, Section 4 |
+| `bindim/improve.py` | improvement with the exact model (Algorithm 3): parts grown by slack, model (10)–(16) on each part | heuristics, Section 5 |
 | `tests/` | test suite and independent oracles (`oracles.py`) | |
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |
 | `scripts/combine.py` | merges the chunks and checks completeness | |
@@ -24,12 +25,15 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/aggregate_small.py` | tables and figures of the experiments on small instances | small instances, Section 5 |
 | `scripts/heuristics_small.py` | the heuristics computed again on one small instance, checked against its result | |
 | `scripts/compare_small.py` | the heuristics computed again against the optima and bounds of the small instances | |
+| `scripts/improve_small.py` | improvement with the exact model on one small instance, from the best heuristic solution | |
+| `scripts/compare_improve.py` | the improved solutions against the optima and bounds of the small instances | |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
 | `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
 | `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
 | `euler/make_small_instances.pbs` | job for `make_small_instances.py` on Euler | |
 | `euler/run_small.pbs` | array job for `run_small.py` on Euler, one subjob per small instance | |
 | `euler/heuristics_small.pbs` | array job for `heuristics_small.py` on Euler, one subjob per small instance | |
+| `euler/improve_small.pbs` | array job for `improve_small.py` on Euler, one subjob per small instance | |
 
 A bin type has a length `L` along its front opening (axis X), a depth `W` (axis Y) and a height `H` (axis Z).
 In the code and in the result files, `W` is the depth, written D in the paper, so the cross-sections are
@@ -106,6 +110,22 @@ qsub -v DATASET=DS-1 -J 0-49 euler/heuristics_small.pbs           # the same for
 python3 scripts/compare_small.py --instances results/small --out results/small/analysis_new
 ```
 
+`scripts/improve_small.py` then applies the improvement with the exact model (Algorithm 3 of the document on the
+heuristics) to the best solution of `heuristics_small.py`: parts of at most ν nonzeros (default 24,107), each solved
+by model (10)–(16) with the upper block lengths from the bins of the part, within τ seconds (default 60) and a total
+of T seconds (default 3600). Every part and the final solution are checked against Definition 4.4, the final cost
+must not be below z^LB, the bound of the solver or the optimum, and up to 5 random bins of the final solution are
+rebuilt in three dimensions. The results go to `results/small/<DS>/improve/`, with one record per part (size,
+outcome, time, costs); a part whose model fails (none is expected within ν) is recorded with the message of the
+solver and leaves its bins as they were. `scripts/compare_improve.py` gives, per dataset and number of SKUs, the
+gaps before and after the improvement, how often the final solution is cheaper than or equal to the solution of the
+model of the whole instance, and the share of the parts solved to optimality within τ.
+
+```bash
+qsub -v DATASET=DS-1 -J 0-49 euler/improve_small.pbs              # the same for DS-2, DS-3, DS-4
+python3 scripts/compare_improve.py --instances results/small --out results/small/analysis_improve
+```
+
 ## Tests
 
 ```bash
@@ -120,7 +140,10 @@ decomposition with a direct three-dimensional MILP (Theorem 4.1). The validator 
 invalid solutions. The thirty-six heuristics are compared, bin by bin and group by group, with a direct
 implementation that scans all open bins and all the pairs of the opening rules in rational arithmetic; the prices are compared with exact rational arithmetic, their admissibility is checked on all patterns,
 the largest pattern price with enumeration, and the bound with the optimum and with the linear relaxation of the
-pattern formulation. For the experiments on small instances, the size of the MILP counted in advance is compared
+pattern formulation. For the improvement with the exact model, the parts are checked against Proposition 3 of the
+document on the heuristics (their bins solve the instance of the part, and an optimal solution of it, compared with
+dynamic programming, can replace them), the slacks against their definition, the growth of the parts against a
+direct implementation, and the search with no size limit against the optimum. For the experiments on small instances, the size of the MILP counted in advance is compared
 with the model built, the MILP with and without starting solution with dynamic programming, and the scripts are run
 end to end on a tiny dataset whose block lengths are computed by Algorithm 1. The tests use small models, within the
 limits of the restricted Gurobi license.
