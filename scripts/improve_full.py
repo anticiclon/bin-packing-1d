@@ -4,9 +4,10 @@ from the cheapest solution of the thirty-six heuristics written by scripts/run_h
 document "The improvement with the exact model on the complete datasets: design of a pilot run".
 
 Steps: read the dataset and its block lengths (exact values and bounds, as run_heuristics.py does); read the results
-of run_heuristics.py (bound_<DS>.csv, heuristics_<DS>.csv and the solutions solution_<DS>_<heuristic>.json) and
-take the cheapest solution, with ties broken by the order of the heuristics in the code, after checking that its
-file has the recorded cost and number of bins and that it passes the independent check; compute the valid lower bound
+of run_heuristics.py (bound_<DS>.csv, heuristics_<DS>.csv, which must have one row for each of the thirty-six
+heuristics, and the solutions solution_<DS>_<heuristic>.json) and take the cheapest solution, with ties broken by
+the order of the heuristics in the code, after checking that its file has the recorded cost and number of bins and
+that it passes the independent check; compute the valid lower bound
 again and check it against the recorded value; run Algorithm 3 with the prices of that bound, the initial size limit
 --nu, multiplied by --nu-factor at each new round up to --nu-cap, the time limit per part --part-time-limit and the
 total time limit --time-limit; save the solution at each time of --checkpoints (the solution as it was at that time,
@@ -65,8 +66,8 @@ def read_start(hdir, dataset, inst, lengths):
     with open(os.path.join(hdir, f"heuristics_{dataset}.csv")) as f:
         rows = list(csv.DictReader(f))
     names = [(r["order"], r["rule"], r["opening"]) for r in rows]
-    if len(set(names)) != len(names) or any(h not in HEURISTICS for h in names):
-        raise ValueError(f"heuristics_{dataset}.csv has repeated or unknown heuristics")
+    if len(names) != len(HEURISTICS) or set(names) != set(HEURISTICS):
+        raise ValueError(f"heuristics_{dataset}.csv must have one row for each of the {len(HEURISTICS)} heuristics")
     pos = {h: i for i, h in enumerate(HEURISTICS)}
     best = min(rows, key=lambda r: (int(r["cost"]), pos[(r["order"], r["rule"], r["opening"])]))
     h = (best["order"], best["rule"], best["opening"])

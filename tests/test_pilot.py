@@ -103,6 +103,19 @@ def test_pilot_end_to_end(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode != 0 and "recorded cost" in r.stderr
 
+    shutil.rmtree(bad)
+    shutil.copytree(hdir, bad)                             # a heuristic missing from the results
+    with open(bad / "heuristics_DS-1.csv") as f:
+        hrows = list(csv.DictReader(f))
+    with open(bad / "heuristics_DS-1.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, list(hrows[0]))
+        w.writeheader()
+        w.writerows([x for x in hrows if (x["order"], x["rule"], x["opening"]) != (best["order"], best["rule"],
+                                                                                  best["opening"])])
+    r = subprocess.run(base + ["--heuristics-dir", str(bad), "--out", str(tmp_path / "p4"), "--time-limit", "5"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "one row for each of the 36 heuristics" in r.stderr
+
     # three-dimensional check of the saved solutions
     out3 = tmp_path / "check3d.csv"
     r = subprocess.run([PY, script("check3d_solutions.py"), "--data", str(data), "--dataset", "DS-1", *files,
