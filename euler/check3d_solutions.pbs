@@ -1,0 +1,22 @@
+#!/bin/bash
+# Three-dimensional check of saved solutions of a complete dataset (scripts/check3d_solutions.py), from the
+# repository root.
+# Usage: qsub -v DATASET=DS-1,WHICH=heuristics euler/check3d_solutions.pbs   (the 36 heuristic solutions)
+#        qsub -v DATASET=DS-1,WHICH=pilot euler/check3d_solutions.pbs        (the solutions saved by the pilot)
+# Optional variables: LENGTHS, INTERVALS (as in improve_full.pbs), K (bins per solution, default 20).
+#PBS -N check3d
+#PBS -q RouteQ
+#PBS -l select=1:ncpus=1:mem=32gb
+#PBS -l walltime=48:00:00
+#PBS -j oe
+
+cd "$PBS_O_WORKDIR"
+module load python/3.12.8 gurobi/12.0.3
+export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
+
+DIR="results/$DATASET/$WHICH"
+python3 scripts/check3d_solutions.py --data data --dataset "$DATASET" \
+    --lengths ${LENGTHS:-results/$DATASET/lambda_$DATASET.csv} \
+    --intervals ${INTERVALS:-results/$DATASET/intervals_$DATASET.csv} \
+    --solutions "$DIR/solution_${DATASET}_*.json" --out "$DIR/check3d_$DATASET.csv" \
+    --k "${K:-20}" --solver gurobi --time-limit 600

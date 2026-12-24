@@ -16,13 +16,15 @@ than nu nonzero coefficients.
 
 Algorithm 3: the seed is the bin not examined with the largest slack; a seed whose own model exceeds nu is marked as
 examined; if the solution found for the part is cheaper, it replaces the part and its bins are not examined;
-otherwise the bins of the part are marked as examined. The search stops when every bin is examined or the total
-time limit T is reached; every part gets the time limit tau, or the time left if shorter.
+otherwise the bins of the part are marked as examined. When every bin is examined (the end of a round), the limit nu
+is doubled and every bin is marked as not examined, unless the model of the whole instance is within the limit, the
+limit has reached its cap or the time is used. Every part gets the time limit tau, or the time left if shorter.
 """
 import bisect
 import dataclasses
 import time
 from dataclasses import dataclass, field
+from fractions import Fraction
 
 from .data import Instance
 from .lengths import LOWER, UPPER, XView
@@ -44,14 +46,21 @@ def bound_prices(inst, lengths, bound):
     return {s.id: float(P[pd.key_of_sku[k]]) * scale for k, s in enumerate(inst.skus)}
 
 
-def part_instance(inst, bins, keys):
+def sku_positions(inst):
+    """{sku id: position in inst.skus}."""
+    return {s.id: i for i, s in enumerate(inst.skus)}
+
+
+def part_instance(inst, bins, keys, pos=None):
     """I(B) for the bins `keys` of `bins` ({key: (bin type id, [(sku id, q), ...])}): the SKUs with items in B, in
-    the order of inst.skus, each with d^B_s items."""
+    the order of inst.skus, each with d^B_s items. pos (sku_positions(inst)) avoids a pass over all the SKUs."""
     dB = {}
     for k in keys:
         for sid, q in bins[k][1]:
             dB[sid] = dB.get(sid, 0) + q
-    skus = tuple(dataclasses.replace(s, d=dB[s.id]) for s in inst.skus if s.id in dB)
+    if pos is None:
+        pos = sku_positions(inst)
+    skus = tuple(dataclasses.replace(inst.skus[pos[sid]], d=dB[sid]) for sid in sorted(dB, key=pos.__getitem__))
     return Instance(skus=skus, bin_types=inst.bin_types, m=inst.m)
 
 
@@ -74,9 +83,9 @@ def part_cost(inst, bins, keys):
     return sum(V[bins[k][0]] for k in keys)
 
 
-def part_size(inst, lengths, bins, keys):
+def part_size(inst, lengths, bins, keys, pos=None):
     """Nonzero coefficients of model (10)-(16) of I(B) with |J_t| of (9) for z^UB = c(B)."""
-    sub = part_instance(inst, bins, keys)
+    sub = part_instance(inst, bins, keys, pos)
     return model_size(sub, upper_X(sub, lengths), num_candidate_bins(sub, part_cost(inst, bins, keys))).nonzeros
 
 
@@ -106,10 +115,16 @@ class ImproveResult:
     seconds: float = 0.0
     rounds: int = 1                                  # rounds started (the limit is multiplied at each new one)
     nu_final: int = 0                                # size limit of the last round
+    round_ends: list = field(default_factory=list)   # [(seconds, round)] when every bin of a round is examined
+    checkpoints: list = field(default_factory=list)  # one dict per checkpoint (see improve)
+    final_open: int = 0                              # bins not examined in the current round at the end
+    final_open_slack: float = 0.0                    # and their total slack
 
 
 class _Search:
-    """State of Algorithm 3: the bins by key, their slacks, the SKUs' bins, and the bins in slack order."""
+    """State of Algorithm 3: the bins by key, their slacks, the SKUs' bins, and the bins in slack order. The total
+    slack of all the bins and of the bins not examined are kept exactly (as Fractions of the float slacks), updated at
+    every change."""
 
     def __init__(self, inst, start, prices):
         self.inst, self.prices = inst, prices
@@ -117,10 +132,14 @@ class _Search:
         self.bins, self.slack, self.sku_bins = {}, {}, {}
         self.order, self.open_order = [], []        # sorted (-slack, key): all bins; bins not examined
         self.next_key = 0
-        for tid, groups in start.bins:
-            self.add(tid, groups)
+        self.total_slack, self.open_slack = Fraction(0), Fraction(0)
+        self._cost = 0
+        for tid, groups in start.bins:                              # sorted once at the end: O(n log n)
+            self.add(tid, groups, insort=False)
+        self.order.sort()
+        self.open_order = list(self.order)
 
-    def add(self, tid, groups):
+    def add(self, tid, groups, insort=True):
         k = self.next_key
         self.next_key += 1
         self.bins[k] = (tid, list(groups))
@@ -128,8 +147,14 @@ class _Search:
         for sid, _ in groups:
             self.sku_bins.setdefault(sid, set()).add(k)
         e = (-self.slack[k], k)
-        bisect.insort(self.order, e)
-        bisect.insort(self.open_order, e)
+        if insort:
+            bisect.insort(self.order, e)
+            bisect.insort(self.open_order, e)
+        else:
+            self.order.append(e)
+        self._cost += self.V[tid]
+        self.total_slack += Fraction(self.slack[k])
+        self.open_slack += Fraction(self.slack[k])
         return k
 
     def _drop(self, lst, k):
@@ -141,15 +166,20 @@ class _Search:
         return False
 
     def examine(self, k):
-        self._drop(self.open_order, k)
+        if self._drop(self.open_order, k):
+            self.open_slack -= Fraction(self.slack[k])
 
     def reset(self):
         """Mark every bin as not examined."""
         self.open_order = list(self.order)
+        self.open_slack = self.total_slack
 
     def remove(self, k):
         self._drop(self.order, k)
-        self._drop(self.open_order, k)
+        if self._drop(self.open_order, k):
+            self.open_slack -= Fraction(self.slack[k])
+        self.total_slack -= Fraction(self.slack[k])
+        self._cost -= self.V[self.bins[k][0]]
         for sid, _ in self.bins[k][1]:
             self.sku_bins[sid].discard(k)
             if not self.sku_bins[sid]:
@@ -157,6 +187,11 @@ class _Search:
         del self.bins[k], self.slack[k]
 
     def cost(self):
+        """The cost of the current solution, kept at every change."""
+        return self._cost
+
+    def full_cost(self):
+        """The cost of the current solution computed from its bins."""
         return sum(self.V[tid] for tid, _ in self.bins.values())
 
     def solution(self):
@@ -183,7 +218,8 @@ class _Search:
                 near |= self.sku_bins[sid] - inside
 
 
-def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.monotonic, nu_factor=2, nu_cap=None):
+def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.monotonic, nu_factor=2, nu_cap=None,
+            checkpoints=(), on_checkpoint=None):
     """Algorithm 3 from the solution `start` (Solution1D, valid with the upper block lengths) with the prices of
     bound_prices, the initial size limit nu (nonzero coefficients), the time limit tau per part and the total time
     limit T (seconds). When every bin is examined, time remains and the model of the original instance with
@@ -192,30 +228,59 @@ def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.mono
     at the end of the first round. The limit is never raised above nu_cap (None: no cap), so that no model larger
     than nu_cap is built. Stops: "examined" (every bin examined, with a fixed limit or with the whole instance within
     the limit), "time" (T used) or "cap" (every bin examined, the whole instance above the limit and the limit at
-    nu_cap). Returns an ImproveResult; the final solution is checked against Definition 4.4."""
+    nu_cap). Returns an ImproveResult; the final solution is checked against Definition 4.4.
+
+    checkpoints: increasing times (seconds from the start); for each one, the solution as it was at that time (before
+    the replacement of a part that ended after it) is checked and passed to on_checkpoint(time, solution), if given,
+    and recorded in res.checkpoints with its cost; a checkpoint not reached when the search stops gets the final
+    solution, which no longer changes. Every part record holds, besides its size and outcome, the time spent building
+    the part and its instance (build_seconds) and the number and total slack of the bins not examined in the current
+    round after it (open, open_slack)."""
     if nu_factor < 1 or int(nu_factor) != nu_factor:
         raise ValueError("nu_factor must be a positive integer")
+    cps = [float(c) for c in checkpoints]
+    if any(c < 0 for c in cps) or cps != sorted(set(cps)):
+        raise ValueError("checkpoints must be distinct, nonnegative and increasing")
     t0 = clock()
     Xfull = XView(inst, lengths, UPPER)
     check_1d(inst, Xfull, start)
     S = _Search(inst, start, prices)
-    if S.cost() != start.cost:
+    pos = sku_positions(inst)
+    if S.cost() != start.cost or S.full_cost() != start.cost:
         raise AssertionError("the cost of the starting solution differs from its bins")
     res = ImproveResult(solution=None, start_cost=start.cost, history=[(0.0, start.cost)], nu_final=nu)
     lim = [nu]                                                      # size limit of the current round
+    pending = list(cps)
 
     def fits(keys):
-        return part_size(inst, lengths, S.bins, keys) <= lim[0]
+        return part_size(inst, lengths, S.bins, keys, pos) <= lim[0]
+
+    def save_due(now, final=False, before=False):
+        """Checkpoints at or before `now` (strictly before if `before`; all of them if final) get the current
+        solution."""
+        while pending and (final or pending[0] < now or (pending[0] == now and not before)):
+            c = pending.pop(0)
+            t1 = clock()
+            snap = S.solution()
+            check_1d(inst, Xfull, snap)
+            if on_checkpoint is not None:
+                on_checkpoint(c, snap)
+            res.checkpoints.append(dict(at=c, seconds=round(now, 3), cost=snap.cost, bins=len(snap.bins),
+                                        open=len(S.open_order), open_slack=float(S.open_slack), round=res.rounds,
+                                        save_seconds=round(clock() - t1, 3)))
 
     while True:
+        save_due(clock() - t0)
         if not S.open_order:                                        # end of a round
+            if not res.round_ends or res.round_ends[-1][1] != res.rounds:
+                res.round_ends.append((round(clock() - t0, 3), res.rounds))
             if nu_factor == 1:
                 res.stopped = "examined"
                 break
             if T - (clock() - t0) <= 0:
                 res.stopped = "time"
                 break
-            if part_size(inst, lengths, S.bins, list(S.bins)) <= lim[0]:
+            if part_size(inst, lengths, S.bins, list(S.bins), pos) <= lim[0]:
                 res.stopped = "examined"
                 break
             if nu_cap is not None and lim[0] >= nu_cap:
@@ -233,23 +298,28 @@ def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.mono
             res.stopped = "time"
             break
         seed = S.open_order[0][1]
+        tb = clock()
         if not fits([seed]):
             S.examine(seed)
             res.skipped += 1
             continue
         part = S.grow(seed, fits)
-        sub = part_instance(inst, S.bins, part)
+        sub = part_instance(inst, S.bins, part, pos)
         Xs = upper_X(sub, lengths)
         cB = part_cost(inst, S.bins, part)
         J = num_candidate_bins(sub, cB)
         startB = Solution1D(cB, [S.bins[k] for k in part])
         check_1d(sub, Xs, startB)                                   # Proposition 3: the part solves I(B)
+        build = clock() - tb
         left = T - (clock() - t0)
         r = run_milp(sub, Xs, J, start=startB, threads=threads, time_limit=max(min(tau, left), 0.0))
-        info = dict(seconds=round(clock() - t0, 3), round=res.rounds, nu=lim[0], bins=len(part), skus=len(sub.skus),
+        tend = clock() - t0                                         # the time of this part's replacement, if any
+        save_due(tend, before=True)                                 # the state before it
+        info = dict(seconds=round(tend, 3), round=res.rounds, nu=lim[0], bins=len(part), skus=len(sub.skus),
                     items=sum(s.d for s in sub.skus), nonzeros=r.size.nonzeros, outcome=r.outcome,
                     solve_seconds=round(r.solve_seconds or 0.0, 3), start_cost=cB, found=None, improved=False,
-                    message=r.message if r.outcome in ("failure", "too_large") else None)
+                    message=r.message if r.outcome in ("failure", "too_large") else None,
+                    build_seconds=round(build, 3))
         if r.solution is not None:
             new = reduce_types(sub, Xs, [g for _, g in r.solution.bins])
             cnew = sum(S.V[tid] for tid, _ in new)
@@ -263,11 +333,14 @@ def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.mono
                 for tid, groups in new:
                     S.add(tid, groups)
                 info["improved"] = True
-                res.history.append((round(clock() - t0, 3), S.cost()))
+                res.history.append((round(tend, 3), S.cost()))
         if not info["improved"]:
             for k in part:
                 S.examine(k)
+        info["open"], info["open_slack"] = len(S.open_order), float(S.open_slack)
         res.parts.append(info)
+    save_due(clock() - t0, final=True)
+    res.final_open, res.final_open_slack = len(S.open_order), float(S.open_slack)
     sol = S.solution()
     check_1d(inst, Xfull, sol)
     if sol.cost > start.cost or sol.cost != res.history[-1][1]:

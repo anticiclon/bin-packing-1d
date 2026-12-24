@@ -19,7 +19,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |
 | `scripts/combine.py` | merges the chunks and checks completeness | |
 | `scripts/check_variants.py` | real-scale cross-check of Algorithm 1 on a sample of item types | |
-| `scripts/run_heuristics.py` | heuristics and lower bound on a dataset | heuristics, Section 5 |
+| `scripts/run_heuristics.py` | heuristics and lower bound on a dataset | heuristics, Sections 3, 4 and 6 |
 | `scripts/make_small_instances.py` | small instances drawn from the datasets | small instances, Section 2 |
 | `scripts/run_small.py` | heuristics, lower bound, MILP and its linear relaxation on one small instance | small instances, Sections 3–4 |
 | `scripts/aggregate_small.py` | tables and figures of the experiments on small instances | small instances, Section 5 |
@@ -27,6 +27,9 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/compare_small.py` | the heuristics computed again against the optima and bounds of the small instances | |
 | `scripts/improve_small.py` | improvement with the exact model on one small instance, from the best heuristic solution | |
 | `scripts/compare_improve.py` | the improved solutions against the optima and bounds of the small instances | |
+| `scripts/improve_full.py` | improvement with the exact model on a complete dataset, from the cheapest heuristic solution | pilot, Section 3 |
+| `scripts/check3d_solutions.py` | three-dimensional check of random bins of saved solutions of a complete dataset | pilot, Section 3 |
+| `scripts/analyse_pilot.py` | measurements and decision rules of the pilot on the complete datasets | pilot, Section 4 |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
 | `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
 | `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
@@ -34,6 +37,8 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `euler/run_small.pbs` | array job for `run_small.py` on Euler, one subjob per small instance | |
 | `euler/heuristics_small.pbs` | array job for `heuristics_small.py` on Euler, one subjob per small instance | |
 | `euler/improve_small.pbs` | array job for `improve_small.py` on Euler, one subjob per small instance | |
+| `euler/improve_full.pbs` | job for `improve_full.py` on Euler | |
+| `euler/check3d_solutions.pbs` | job for `check3d_solutions.py` on Euler | |
 
 A bin type has a length `L` along its front opening (axis X), a depth `W` (axis Y) and a height `H` (axis Z).
 In the code and in the result files, `W` is the depth, written D in the paper, so the cross-sections are
@@ -61,8 +66,30 @@ dimensions and validates them. The bound is a valid lower bound in exact arithme
 reduced by safety factors that exceed the rounding errors (see the docstring of `bindim/lower_bound.py`).
 
 ```bash
-qsub -v DATASET=DS-4 euler/run_heuristics.pbs                       # all chunk files of results/DS-4
-qsub -v DATASET=DS-4,INTERVALS='results/DS-4/intervals_*.csv' euler/run_heuristics.pbs
+qsub -v DATASET=DS-4 euler/run_heuristics.pbs           # results/DS-4/lambda_DS-4.csv and intervals_DS-4.csv
+qsub -v DATASET=DS-4,LENGTHS='results/DS-4/lambda_DS-4_*of*.csv',INTERVALS='results/DS-4/intervals_DS-4_*of*.csv' \
+    euler/run_heuristics.pbs                            # the chunk files instead of the merged ones
+```
+
+The job saves the thirty-six solutions. With `CHECK3D=0` it leaves the three-dimensional check to
+`scripts/check3d_solutions.py`, which checks 20 random bins of each saved solution in a separate job.
+
+## Complete datasets: pilot of the improvement
+
+`scripts/improve_full.py` runs the improvement with the exact model on a complete dataset, as specified in the design
+of the pilot: from the cheapest of the thirty-six solutions of `run_heuristics.py` (its file must have the recorded
+cost and number of bins and pass the independent check), with the prices of the valid bound computed again and
+checked against the recorded value, ν₀ = 24,107 doubled at each new round up to 5e7, τ = 60 s and a total time limit
+of 4 h. It saves the solution as it was at 1, 2 and 4 h, each checked before it is written, and records every part
+(round, size, outcome, solver and build times, bins not examined and their slack after it), the cost at every
+replacement, the end of every round and the peak memory. `scripts/analyse_pilot.py` computes the measurements of the
+pilot and applies its four decision rules.
+
+```bash
+qsub -v DATASET=DS-1 euler/improve_full.pbs                        # the same for DS-2, DS-3, DS-4
+qsub -v DATASET=DS-1,WHICH=heuristics euler/check3d_solutions.pbs  # 20 bins of each heuristic solution
+qsub -v DATASET=DS-1,WHICH=pilot euler/check3d_solutions.pbs       # 20 bins of each solution of the pilot
+python3 scripts/analyse_pilot.py --pilots 'results/DS-*/pilot/pilot_DS-*.json' --out results/pilot_analysis
 ```
 
 ## Experiments on small instances

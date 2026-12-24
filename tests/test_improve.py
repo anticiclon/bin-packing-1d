@@ -4,7 +4,8 @@ import random
 import pytest
 
 from bindim.heuristics import HEURISTICS, run
-from bindim.improve import _Search, bound_prices, improve, part_cost, part_instance, part_size, upper_X
+from bindim.improve import (_Search, bound_prices, improve, part_cost, part_instance, part_size, sku_positions,
+                            upper_X)
 from bindim.lengths import LOWER, UPPER, BlockLengths, XView
 from bindim.lower_bound import lower_bound
 from bindim.milp1d import Solution1D, check_1d, num_candidate_bins, run_milp
@@ -31,6 +32,7 @@ def test_part_instance_and_replacement():
         bins = dict(enumerate(sol.bins))
         keys = sorted(rng.sample(sorted(bins), rng.randint(1, len(bins))))
         sub = part_instance(inst, bins, keys)
+        assert part_instance(inst, bins, keys, sku_positions(inst)) == sub
         Xs = upper_X(sub, bl)
         assert all((k in Xs) == (k in XView(sub, bl, UPPER)) for k in
                    [(s.id, q, t.id) for s in sub.skus for q in range(1, s.nbar + 2) for t in inst.bin_types])
@@ -189,3 +191,93 @@ def test_improve_cap_on_the_limit():
         big = improve(inst, bl, sol, pi, nu=1, tau=60, T=600, nu_cap=10 ** 12)
         assert (big.stopped, big.rounds, big.nu_final, big.solution.cost) == (free.stopped, free.rounds,
                                                                               free.nu_final, free.solution.cost)
+
+
+def test_open_slack_bookkeeping():
+    """The exact totals of the slacks of all the bins and of the bins not examined, kept by the search, equal their
+    values computed from scratch after any sequence of additions, removals, examinations and resets."""
+    from fractions import Fraction
+    rng = random.Random(18)
+    for _ in range(40):
+        inst, bl, b, sol = case(rng, max_skus=10, max_d=12)
+        S = _Search(inst, sol, bound_prices(inst, bl, b))
+        for _ in range(60):
+            op = rng.random()
+            keys = sorted(S.bins)
+            if op < 0.4 and keys:
+                S.examine(rng.choice(keys))
+            elif op < 0.6 and keys:
+                k = rng.choice(keys)
+                tid, groups = S.bins[k]
+                S.remove(k)
+                S.add(tid, groups)                                  # same content, new key, not examined
+            elif op < 0.7:
+                S.reset()
+            elif keys:
+                S.examine(rng.choice(keys))
+                S.examine(rng.choice(keys))                         # examining twice changes nothing
+            assert S.total_slack == sum((Fraction(x) for x in S.slack.values()), Fraction(0))
+            assert S.open_slack == sum((Fraction(S.slack[k]) for _, k in S.open_order), Fraction(0))
+            assert len(S.open_order) == len({k for _, k in S.open_order})
+            assert S.cost() == S.full_cost()
+            assert S.order == sorted((-S.slack[k], k) for k in S.bins) and S.open_order == sorted(S.open_order)
+
+
+def test_checkpoints():
+    """With a clock that advances one unit per reading, the solution saved at each checkpoint costs what the record
+    of the replacements gives at that time, is valid, and the parts are the same as without checkpoints; a checkpoint
+    after the end of the search gets the final solution; at the end no bin of the last round is left open when the
+    search stops with every bin examined."""
+    rng = random.Random(19)
+    for _ in range(12):
+        inst, bl, b, sol = case(rng, max_skus=6, max_d=6)
+        pi = bound_prices(inst, bl, b)
+
+        def ticks():
+            c = [0]
+
+            def clock():
+                c[0] += 1
+                return c[0]
+            return clock
+        base = improve(inst, bl, sol, pi, nu=1000, tau=30, T=10 ** 9, clock=ticks())
+        saved = {}
+        cps = [0, 5, 37, 150, 10 ** 8]
+        res = improve(inst, bl, sol, pi, nu=1000, tau=30, T=10 ** 9, clock=ticks(), checkpoints=cps,
+                      on_checkpoint=lambda c, s: saved.setdefault(c, s))
+        key = ("round", "nu", "bins", "skus", "nonzeros", "outcome", "start_cost", "found", "improved", "open")
+        assert [[p[k] for k in key] for p in res.parts] == [[p[k] for k in key] for p in base.parts]
+        assert res.solution.cost == base.solution.cost and [c["at"] for c in res.checkpoints] == cps
+        for c in res.checkpoints:
+            s = saved[c["at"]]
+            check_1d(inst, XView(inst, bl, UPPER), s)
+            expected = [z for t, z in res.history if t <= c["at"]][-1]
+            assert s.cost == c["cost"] == expected
+        assert saved[0].cost == sol.cost and saved[10 ** 8].bins == res.solution.bins
+        if res.stopped == "examined":
+            assert res.final_open == 0 and res.final_open_slack == 0.0
+        assert all(p["open_slack"] >= -1e-9 * max(t.V for t in inst.bin_types) for p in res.parts)
+    with pytest.raises(ValueError):
+        improve(inst, bl, sol, pi, nu=1000, tau=30, T=10, checkpoints=[5, 1])
+    # small parts and dense checkpoints: some checkpoints fall between replacements, or inside a part that ends
+    # with a replacement after them
+    rng = random.Random(20)
+    between = 0
+    for _ in range(15):
+        inst, bl, b, sol = case(rng, max_skus=8, max_d=8)
+        pi = bound_prices(inst, bl, b)
+        single = sorted(part_size(inst, bl, dict(enumerate(sol.bins)), [k]) for k in range(len(sol.bins)))
+        nu = min(single[len(single) // 2] * 3, 1500)
+        c = [0]
+
+        def clock():
+            c[0] += 1
+            return c[0]
+        saved = {}
+        res = improve(inst, bl, sol, pi, nu=nu, tau=30, T=10 ** 9, clock=clock, checkpoints=list(range(0, 3000, 7)),
+                      on_checkpoint=lambda t, s: saved.setdefault(t, s))
+        for ck in res.checkpoints:
+            check_1d(inst, XView(inst, bl, UPPER), saved[ck["at"]])
+            assert saved[ck["at"]].cost == ck["cost"] == [z for t, z in res.history if t <= ck["at"]][-1]
+            between += ck["cost"] not in (sol.cost, res.solution.cost)
+    assert between > 0

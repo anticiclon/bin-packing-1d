@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs the thirty-six constructive heuristics and the lower bound on a dataset (Section 5 of the working document
-on the heuristics). The bound is computed first, with the lower and with the upper block lengths; the priced opening
-rule uses the weights of the second computation.
+"""Runs the thirty-six constructive heuristics and the lower bound on a dataset (Sections 3, 4 and 6 of the working
+document on the heuristics). The bound is computed first, with the lower and with the upper block lengths; the
+priced opening rule uses the weights of the second computation.
 
 Block lengths are read from CSV files: files with exact values (column lam, as written by run_algorithm1.py or
 combine.py) and, for the block lengths that are not known exactly, files with bounds (columns lo and hi); -1 stands

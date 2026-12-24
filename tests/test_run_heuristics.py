@@ -16,7 +16,9 @@ SKUS = [("1", "20", "20", "20", 7, 3, "True"), ("2", "30.5", "10", "10", 5, 2, "
         ("3", "50", "40", "30", 2, 1, "True"), ("4", "20", "20", "20", 4, 2, "True")]
 
 
-def test_run_heuristics(tmp_path):
+def make_dataset(tmp_path):
+    """A tiny dataset DS-1 in tmp_path/data, with exact block lengths in tmp_path/lambda.csv and, for its first item
+    type, bounds (upper bound enlarged) in tmp_path/intervals.csv."""
     data = tmp_path / "data"
     data.mkdir()
     with open(data / "DS-1_skus.csv", "w", newline="") as f:
@@ -46,6 +48,12 @@ def test_run_heuristics(tmp_path):
         wr = csv.DictWriter(f, ["l", "w", "h", "rot", "W", "H", "q", "lo", "hi"])
         wr.writeheader()
         wr.writerows(bounds)
+    return data
+
+
+def test_run_heuristics(tmp_path):
+    data = make_dataset(tmp_path)
+    inst = load_instance(str(data / "DS-1_skus.csv"), "DS-1")
     out = tmp_path / "out"
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "run_heuristics.py"), "--data", str(data),
                         "--dataset", "DS-1", "--lengths", str(tmp_path / "lambda.csv"), "--intervals",
