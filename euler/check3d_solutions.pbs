@@ -1,12 +1,18 @@
 #!/bin/bash
 # Three-dimensional check of saved solutions of a complete dataset (scripts/check3d_solutions.py), from the
-# repository root.
-# Usage: qsub -v DATASET=DS-1,WHICH=heuristics euler/check3d_solutions.pbs   (the 36 heuristic solutions)
-#        qsub -v DATASET=DS-1,WHICH=pilot euler/check3d_solutions.pbs        (the solutions saved by the pilot)
+# repository root: an array job with one task per solution file (the sorted list of the files), each checking the
+# 20 bins drawn at random from its file with 8 threads, 3600 s and 5e7 nonzeros per decision model.
+# Usage: qsub -v DATASET=DS-1,WHICH=heuristics -J 0-35 euler/check3d_solutions.pbs   (the 36 heuristic solutions)
+#        qsub -v DATASET=DS-1,WHICH=pilot -J 0-2 euler/check3d_solutions.pbs        (the solutions of the pilot)
+#   -J 0-N with N + 1 the number of files: ls results/DS-1/pilot/solution_DS-1_*.json | wc -l
+# One task alone: qsub -v DATASET=DS-1,WHICH=heuristics,INDEX=7 euler/check3d_solutions.pbs; a task submitted again
+# keeps the bins already checked and checks the others. When all tasks have ended:
+#   python3 scripts/check3d_solutions.py --summarize --solutions "results/DS-1/heuristics/solution_DS-1_*.json" \
+#       --out-dir results/DS-1/heuristics/check3d --out results/DS-1/heuristics/check3d_summary_DS-1.csv
 # Optional variables: LENGTHS, INTERVALS (as in improve_full.pbs), K (bins per solution, default 20).
 #PBS -N check3d
 #PBS -q RouteQ
-#PBS -l select=1:ncpus=1:mem=32gb
+#PBS -l select=1:ncpus=8:mem=32gb
 #PBS -l walltime=48:00:00
 #PBS -j oe
 
@@ -18,5 +24,5 @@ DIR="results/$DATASET/$WHICH"
 python3 scripts/check3d_solutions.py --data data --dataset "$DATASET" \
     --lengths ${LENGTHS:-results/$DATASET/lambda_$DATASET.csv} \
     --intervals ${INTERVALS:-results/$DATASET/intervals_$DATASET.csv} \
-    --solutions "$DIR/solution_${DATASET}_*.json" --out "$DIR/check3d_$DATASET.csv" \
-    --k "${K:-20}" --solver gurobi --time-limit 600
+    --solutions "$DIR/solution_${DATASET}_*.json" --out-dir "$DIR/check3d" --index "${PBS_ARRAY_INDEX:-$INDEX}" \
+    --k "${K:-20}" --solver gurobi --threads 8 --time-limit 3600 --max-nnz 5e7

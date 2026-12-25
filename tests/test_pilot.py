@@ -1,6 +1,7 @@
 """The pilot on the complete datasets: scripts/improve_full.py, check3d_solutions.py and analyse_pilot.py on the tiny
 dataset of test_run_heuristics, and the measurements and decision rules of analyse_pilot.py on a constructed record."""
 import csv
+import glob
 import json
 import math
 import os
@@ -116,15 +117,37 @@ def test_pilot_end_to_end(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode != 0 and "one row for each of the 36 heuristics" in r.stderr
 
-    # three-dimensional check of the saved solutions
-    out3 = tmp_path / "check3d.csv"
-    r = subprocess.run([PY, script("check3d_solutions.py"), "--data", str(data), "--dataset", "DS-1", *files,
-                        "--solutions", str(pdir / "solution_DS-1_*.json"), "--out", str(out3), "--k", "2",
-                        "--solver", "highs"], capture_output=True, text=True)
+    # three-dimensional check of the saved solutions: one task per file, a rerun adds nothing, then the summary
+    pattern = str(pdir / "solution_DS-1_*.json")
+    sols = sorted(glob.glob(pattern))
+    assert len(sols) == 4
+    d3 = tmp_path / "check3d"
+    c3cmd = [PY, script("check3d_solutions.py"), "--data", str(data), "--dataset", "DS-1", *files, "--solutions",
+             pattern, "--out-dir", str(d3), "--k", "2", "--solver", "highs", "--threads", "1"]
+    for i in range(len(sols)):
+        r = subprocess.run(c3cmd + ["--index", str(i)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    assert subprocess.run(c3cmd + ["--index", str(len(sols))], capture_output=True, text=True).returncode != 0
+    before = {p.name: p.read_text() for p in d3.iterdir()}
+    assert len(before) == len(sols)
+    r = subprocess.run(c3cmd, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    with open(out3) as f:
+    assert {p.name: p.read_text() for p in d3.iterdir()} == before
+    for path in sols:
+        with open(path) as f:
+            nb = len(json.load(f))
+        with open(d3 / f"check3d_{os.path.splitext(os.path.basename(path))[0]}.csv") as f:
+            rows3 = list(csv.DictReader(f))
+        assert len(rows3) == min(2, nb) == len({x["bin"] for x in rows3})
+        assert all(x["status"] == "checked" and x["file"] == os.path.basename(path) for x in rows3)
+    summ3 = tmp_path / "check3d_DS-1.csv"
+    r = subprocess.run([PY, script("check3d_solutions.py"), "--summarize", "--solutions", pattern, "--out-dir",
+                        str(d3), "--k", "2", "--out", str(summ3)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "every sampled bin checked" in r.stdout
+    with open(summ3) as f:
         c3 = list(csv.DictReader(f))
-    assert len(c3) == 4 and all(int(x["checked"]) + int(x["skipped"]) == min(2, int(x["bins"])) for x in c3)
+    assert len(c3) == 4 and all(x["checked"] == x["sampled"] == x["rows"] and x["missing"] == "0" for x in c3)
 
     # analysis
     ana = tmp_path / "ana"

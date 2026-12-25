@@ -12,7 +12,8 @@ Output in --out:
                        for the weights of the priced rule)
   heuristics_<DS>.csv  one row per heuristic: cost, numbers of bins and groups, volumetric utilization, gap to the
                        valid bound, seconds, and the result of the three-dimensional check of a sample of bins
-                       (--check3d)
+                       (--check3d; bindim/check3d.py): bins checked (check3d_bins) and bins whose packings could not
+                       be found again within the limits of the models (check3d_skipped)
   solution_<DS>_<order>_<rule>_<opening>.json (with --save-solutions): [[bin type id, [[sku id, q], ...]], ...]
 Every solution is checked by the independent routine (Definition 4.4 with X^+ and T^+) before it is written.
 
@@ -30,18 +31,11 @@ import time
 from fractions import Fraction
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from bindim.block import SolverIncomplete, algorithm1                            # noqa: E402
-from bindim.data import Instance, PackedBin, PlacedItem, SKU, fits_some_bin, load_instance   # noqa: E402
+from bindim.check3d import Reproducer, check_bin                                # noqa: E402
+from bindim.data import fits_some_bin, load_instance                             # noqa: E402
 from bindim.heuristics import HEURISTICS, Prepared, construct, validate          # noqa: E402
 from bindim.lengths import LOWER, UPPER, BlockLengths, read_rows                 # noqa: E402
 from bindim.lower_bound import lower_bound                                       # noqa: E402
-from bindim.validate import validate_solution                                    # noqa: E402
-
-try:
-    from gurobipy import GurobiError
-except ImportError:                                  # HiGHS only
-    class GurobiError(Exception):
-        pass
 
 BOUND_FIELDS = ["dataset", "lengths", "value", "unscaled", "gamma", "sweeps", "seconds", "alpha"]
 HEUR_FIELDS = ["dataset", "order", "rule", "opening", "cost", "bins", "groups", "eta", "gap", "seconds",
@@ -49,42 +43,15 @@ HEUR_FIELDS = ["dataset", "order", "rule", "opening", "cost", "bins", "groups", 
 
 
 def check3d(inst, lengths, sol, k, rng, solver, time_limit, cache):
-    """Builds the three-dimensional arrangement of k random bins of `sol` with blocks recomputed by Algorithm 1 for
-    the cross-section of each bin, and checks it with the validator. A bin with a block that Algorithm 1 cannot
-    compute within the limits is skipped. Returns (checked, skipped)."""
-    skus = {s.id: s for s in inst.skus}
-    types = {t.id: t for t in inst.bin_types}
-    Lbar = max(t.L for t in inst.bin_types)
+    """Three-dimensional check of k random bins of `sol` (bindim/check3d.py): for every group a packing of length at
+    most X^+ is found again, the groups are placed side by side and the bin is checked by the validator. `cache`
+    keeps the packings found for the next solutions. Returns (bins checked, bins not reproduced within the limits of
+    the models); a bin found inconsistent or invalid raises an exception."""
+    if "reproducer" not in cache:
+        cache["reproducer"] = Reproducer(inst, lengths, solver=solver, threads=1, time_limit=time_limit)
     picked = rng.sample(range(len(sol.bins)), min(k, len(sol.bins)))
-    bins, count, skipped = [], {}, 0
-    for j in picked:
-        tid, groups = sol.bins[j]
-        t = types[tid]
-        items, x0 = [], 0
-        try:
-            for sid, q in groups:
-                s = skus[sid]
-                key = (s.item_type, (t.W, t.H), q)
-                if key not in cache:
-                    cache[key] = algorithm1(s.item_type, q, [(t.W, t.H)], Lbar, solver=solver,
-                                            time_limit=time_limit)[(t.W, t.H)][q]
-                r = cache[key]
-                if r.lam > lengths.X(s, q, t, UPPER):
-                    raise AssertionError(f"block of ({sid}, {q}) longer than X^+ in bin type {tid}")
-                items += [PlacedItem(sid, u.x + x0, u.y, u.z, u.dx, u.dy, u.dz) for u in r.items]
-                x0 += r.lam
-        except (SolverIncomplete, MemoryError, GurobiError):  # limits of the solver: the bin is not checked
-            skipped += 1
-            continue
-        bins.append(PackedBin(tid, items))
-        for sid, q in groups:
-            count[sid] = count.get(sid, 0) + q
-    if bins:
-        sub = Instance(skus=tuple(SKU(sid, skus[sid].l, skus[sid].w, skus[sid].h, d=c, n=skus[sid].n,
-                                      rot=skus[sid].rot) for sid, c in sorted(count.items())),
-                       bin_types=inst.bin_types, m=inst.m)
-        validate_solution(sub, bins)
-    return len(bins), skipped
+    status = [check_bin(cache["reproducer"], sol, j)["status"] for j in picked]
+    return status.count("checked"), status.count("not reproduced")
 
 
 def append_row(path, fields, row):
@@ -114,7 +81,7 @@ def main():
     ap.add_argument("--save-solutions", action="store_true")
     ap.add_argument("--check3d", type=int, default=0, help="number of random bins of each solution checked in 3D")
     ap.add_argument("--solver", default="gurobi", choices=["gurobi", "highs"])
-    ap.add_argument("--time-limit", type=float, default=600, help="seconds per block model in --check3d")
+    ap.add_argument("--time-limit", type=float, default=3600, help="seconds per decision model in --check3d")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--bound-rtol", type=float, default=1e-6, help="relative improvement that ends the ascent")
     ap.add_argument("--bound-sweeps", type=int, default=50, help="maximum number of sweeps of the ascent")

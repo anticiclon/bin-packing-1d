@@ -15,6 +15,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `bindim/heuristics.py` | the thirty-six constructive heuristics (Algorithm 2), with group sizes chosen at placement, and their independent check | heuristics, Section 3 |
 | `bindim/lower_bound.py` | lower bound from two-resource prices, scaled by the largest pattern price | heuristics, Section 4 |
 | `bindim/improve.py` | improvement with the exact model (Algorithm 3): parts grown by slack, model (10)–(16) on each part | heuristics, Section 5 |
+| `bindim/check3d.py` | three-dimensional check of a bin built with the upper block lengths: a packing of length at most X^+ found again for each group | heuristics, Section 2 |
 | `tests/` | test suite and independent oracles (`oracles.py`) | |
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |
 | `scripts/combine.py` | merges the chunks and checks completeness | |
@@ -28,7 +29,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/improve_small.py` | improvement with the exact model on one small instance, from the best heuristic solution | |
 | `scripts/compare_improve.py` | the improved solutions against the optima and bounds of the small instances | |
 | `scripts/improve_full.py` | improvement with the exact model on a complete dataset, from the cheapest heuristic solution | pilot, Section 3 |
-| `scripts/check3d_solutions.py` | three-dimensional check of random bins of saved solutions of a complete dataset | pilot, Section 3 |
+| `scripts/check3d_solutions.py` | three-dimensional check of 20 random bins of each saved solution of a complete dataset, and its summary | pilot, Section 3 |
 | `scripts/analyse_pilot.py` | measurements and decision rules of the pilot on the complete datasets | pilot, Section 4 |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
 | `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
@@ -38,7 +39,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `euler/heuristics_small.pbs` | array job for `heuristics_small.py` on Euler, one subjob per small instance | |
 | `euler/improve_small.pbs` | array job for `improve_small.py` on Euler, one subjob per small instance | |
 | `euler/improve_full.pbs` | job for `improve_full.py` on Euler | |
-| `euler/check3d_solutions.pbs` | job for `check3d_solutions.py` on Euler | |
+| `euler/check3d_solutions.pbs` | array job for `check3d_solutions.py` on Euler, one subjob per solution file | |
 
 A bin type has a length `L` along its front opening (axis X), a depth `W` (axis Y) and a height `H` (axis Z).
 In the code and in the result files, `W` is the depth, written D in the paper, so the cross-sections are
@@ -71,8 +72,18 @@ qsub -v DATASET=DS-4,LENGTHS='results/DS-4/lambda_DS-4_*of*.csv',INTERVALS='resu
     euler/run_heuristics.pbs                            # the chunk files instead of the merged ones
 ```
 
-The job saves the thirty-six solutions. With `CHECK3D=0` it leaves the three-dimensional check to
+The job saves the thirty-six solutions and, by default (`CHECK3D=0`), leaves the three-dimensional check to
 `scripts/check3d_solutions.py`, which checks 20 random bins of each saved solution in a separate job.
+
+The packings behind the upper block lengths were not stored, so the check (`bindim/check3d.py`) finds again, for
+each group (s, q) of a bin, a packing of q items of length at most X^+: by the layered construction, by the
+guillotine construction, by concatenating two such packings whose lengths add up to at most X^+, by the decision
+model of Algorithm 1 for q items, or by the same model for the largest q\* > q with the same X^+ (X^+ is the
+smallest λ^+ over q' ≥ q), keeping q of its items. The models have the limits of the computation of the block
+lengths (3600 s, 5e7 nonzeros, 8 threads). The groups are placed side by side and the bin is checked by the
+validator. No bin is skipped: every sampled bin is reported as checked, not reproduced (no route found a packing
+within the limits), inconsistent (a model proves that no packing of length X^+ exists) or invalid, one row per bin
+written as soon as it is checked, so a job submitted again goes on from where it stopped.
 
 ## Complete datasets: pilot of the improvement
 
@@ -87,8 +98,10 @@ pilot and applies its four decision rules.
 
 ```bash
 qsub -v DATASET=DS-1 euler/improve_full.pbs                        # the same for DS-2, DS-3, DS-4
-qsub -v DATASET=DS-1,WHICH=heuristics euler/check3d_solutions.pbs  # 20 bins of each heuristic solution
-qsub -v DATASET=DS-1,WHICH=pilot euler/check3d_solutions.pbs       # 20 bins of each solution of the pilot
+qsub -v DATASET=DS-1,WHICH=heuristics -J 0-35 euler/check3d_solutions.pbs  # 20 bins of each heuristic solution
+qsub -v DATASET=DS-1,WHICH=pilot -J 0-2 euler/check3d_solutions.pbs        # 20 bins of each solution of the pilot
+python3 scripts/check3d_solutions.py --summarize --solutions 'results/DS-1/heuristics/solution_DS-1_*.json' \
+    --out-dir results/DS-1/heuristics/check3d --out results/DS-1/heuristics/check3d_summary_DS-1.csv
 python3 scripts/analyse_pilot.py --pilots 'results/DS-*/pilot/pilot_DS-*.json' --out results/pilot_analysis
 ```
 

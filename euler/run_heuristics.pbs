@@ -6,7 +6,7 @@
 #              merged by scripts/combine.py)
 #   INTERVALS  file(s) or pattern of the bounds (columns lo, hi) of the block lengths not known exactly
 #              (default: results/$DATASET/intervals_$DATASET.csv if it exists)
-#   CHECK3D    random bins of each solution checked in three dimensions (default 20; 0 to leave the check to
+#   CHECK3D    random bins of each solution checked in three dimensions (default 0, which leaves the check to
 #              euler/check3d_solutions.pbs)
 #PBS -N heuristics
 #PBS -q RouteQ
@@ -29,4 +29,4 @@ python3 scripts/run_heuristics.py \
     --lengths "${LENGTHS:-results/$DATASET/lambda_$DATASET.csv}" \
     "${EXTRA[@]}" \
     --out "results/$DATASET/heuristics" \
-    --check3d "${CHECK3D:-20}" --solver gurobi --save-solutions
+    --check3d "${CHECK3D:-0}" --solver gurobi --save-solutions
