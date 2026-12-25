@@ -14,7 +14,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `bindim/lengths.py` | bounds λ^-_s ≤ λ_s ≤ λ^+_s, lower and upper block lengths X^-, X^+ | heuristics, Section 2 |
 | `bindim/heuristics.py` | the thirty-six constructive heuristics (Algorithm 2), with group sizes chosen at placement, and their independent check | heuristics, Section 3 |
 | `bindim/lower_bound.py` | lower bound from two-resource prices, scaled by the largest pattern price | heuristics, Section 4 |
-| `bindim/improve.py` | improvement with the exact model (Algorithm 3): parts grown by slack, model (10)–(16) on each part | heuristics, Section 5 |
+| `bindim/improve.py` | improvement with the exact model (Algorithm 3): parts grown by slack, model (10)–(16) on each part; its parallel variant | heuristics, Section 5; pilot, Section 8 |
 | `bindim/check3d.py` | three-dimensional check of a bin built with the upper block lengths: a packing of length at most X^+ found again for each group | heuristics, Section 2 |
 | `tests/` | test suite and independent oracles (`oracles.py`) | |
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |
@@ -30,7 +30,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/compare_improve.py` | the improved solutions against the optima and bounds of the small instances | |
 | `scripts/improve_full.py` | improvement with the exact model on a complete dataset, from the cheapest heuristic solution | pilot, Section 3 |
 | `scripts/check3d_solutions.py` | three-dimensional check of 20 random bins of each saved solution of a complete dataset, and its summary | pilot, Section 3 |
-| `scripts/analyse_pilot.py` | measurements and decision rules of the pilot on the complete datasets | pilot, Section 4 |
+| `scripts/analyse_pilot.py` | measurements and decision rules of the pilot on the complete datasets, and the adoption of the parallel variant | pilot, Sections 4 and 8 |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
 | `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
 | `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
@@ -96,6 +96,16 @@ of 4 h. It saves the solution as it was at 1, 2 and 4 h, each checked before it 
 replacement, the end of every round and the peak memory. `scripts/analyse_pilot.py` computes the measurements of the
 pilot and applies its four decision rules.
 
+With `--workers k` (in the job, `WORKERS=k`), `improve_full.py` runs the parallel variant of Section 8 of the design:
+k parts at a time, each solved by a worker process with its own Gurobi environment and `--threads` threads (1 by
+default in the job), the bins of the parts in progress held so that no part takes a bin of another, and each
+replacement made when its part ends. The run stops at its start if some worker cannot open its environment. Every
+part record also holds its worker, the time at which it was sent and the keys of its bins. With one worker the parts
+are those of the sequential search. `analyse_pilot.py --compare` takes the records of the sequential search and
+decides the adoption of the variant: its cost at T_p must be lower on every dataset where the sequential search did
+not satisfy the first rule. For the variant, the fourth rule counts the time of the workers not spent in the solver,
+as a share of k T_p.
+
 ```bash
 qsub -v DATASET=DS-1 euler/improve_full.pbs                        # the same for DS-2, DS-3, DS-4
 qsub -v DATASET=DS-1,WHICH=heuristics -J 0-35 euler/check3d_solutions.pbs  # 20 bins of each heuristic solution
@@ -103,6 +113,10 @@ qsub -v DATASET=DS-1,WHICH=pilot -J 0-2 euler/check3d_solutions.pbs        # 20 
 python3 scripts/check3d_solutions.py --summarize --solutions 'results/DS-1/heuristics/solution_DS-1_*.json' \
     --out-dir results/DS-1/heuristics/check3d --out results/DS-1/heuristics/check3d_summary_DS-1.csv
 python3 scripts/analyse_pilot.py --pilots 'results/DS-*/pilot/pilot_DS-*.json' --out results/pilot_analysis
+qsub -v DATASET=DS-1,WORKERS=8 euler/improve_full.pbs              # second pilot: results/DS-1/pilot_parallel
+qsub -v DATASET=DS-1,WHICH=pilot_parallel -J 0-2 euler/check3d_solutions.pbs
+python3 scripts/analyse_pilot.py --pilots 'results/DS-*/pilot_parallel/pilot_DS-*.json' \
+    --compare 'results/DS-*/pilot/pilot_DS-*.json' --out results/pilot_parallel_analysis
 ```
 
 ## Experiments on small instances

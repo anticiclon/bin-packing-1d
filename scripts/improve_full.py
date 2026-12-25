@@ -10,7 +10,9 @@ the order of the heuristics in the code, after checking that its file has the re
 that it passes the independent check; compute the valid lower bound
 again and check it against the recorded value; run Algorithm 3 with the prices of that bound, the initial size limit
 --nu, multiplied by --nu-factor at each new round up to --nu-cap, the time limit per part --part-time-limit and the
-total time limit --time-limit; save the solution at each time of --checkpoints (the solution as it was at that time,
+total time limit --time-limit, with the parts solved one at a time with --threads threads or, with --workers k,
+by the parallel variant of Section 8 of the design (k parts at a time, each by a worker with --threads threads); save
+the solution at each time of --checkpoints (the solution as it was at that time,
 checked by the independent routine before it is written); and check that the final cost is not below the bound.
 A failed check raises an exception.
 
@@ -18,15 +20,16 @@ Output in --out:
   pilot_<DS>.json             starting solution, bound, settings, result (cost, bins, how the search stopped, rounds,
                               final limit), the cost after every replacement with its time, the end of every round,
                               the checkpoints, one record per part (round and limit, bins, SKUs, items, nonzeros,
-                              outcome, solver and build times, costs, bins not examined and their slack after it),
-                              the bins not examined at the end, peak memory and environment
+                              outcome, solver and build times, costs, bins not examined and their slack after it,
+                              and, with --workers, its worker, the time it was sent and the keys of its bins), the
+                              bins not examined at the end, peak memory (of the workers too) and environment
   solution_<DS>_<t>s.json     the solution saved at t seconds: [[bin type id, [[sku id, q], ...]], ...]
 An existing pilot_<DS>.json is not overwritten unless --force is given.
 
 Usage: python scripts/improve_full.py --data data --dataset DS-1 --lengths results/DS-1/lambda_DS-1.csv \
            --intervals results/DS-1/intervals_DS-1.csv --heuristics-dir results/DS-1/heuristics \
            --out results/DS-1/pilot [--nu 24107] [--nu-factor 2] [--nu-cap 5e7] [--part-time-limit 60] \
-           [--time-limit 14400] [--checkpoints 3600 7200 14400] [--threads 8]
+           [--time-limit 14400] [--checkpoints 3600 7200 14400] [--threads 8] [--workers 8 --threads 1]
 """
 import argparse
 import csv
@@ -107,7 +110,8 @@ def main(argv=None):
     ap.add_argument("--time-limit", type=float, default=14400.0, help="T_p: total seconds")
     ap.add_argument("--checkpoints", type=float, nargs="*", default=[3600.0, 7200.0, 14400.0],
                     help="seconds at which the solution is saved")
-    ap.add_argument("--threads", type=int, default=8)
+    ap.add_argument("--threads", type=int, default=8, help="threads of each part (of each worker with --workers)")
+    ap.add_argument("--workers", type=int, default=None, help="parallel variant with this number of workers")
     ap.add_argument("--bound-rtol", type=float, default=1e-6, help="as in run_heuristics.py")
     ap.add_argument("--bound-sweeps", type=int, default=50, help="as in run_heuristics.py")
     ap.add_argument("--force", action="store_true")
@@ -147,13 +151,15 @@ def main(argv=None):
         print(f"checkpoint {c:.0f} s: cost {sol.cost}, {len(sol.bins)} bins", flush=True)
 
     res = improve(inst, lengths, start, prices, a.nu, a.part_time_limit, a.time_limit, threads=a.threads,
-                  nu_factor=a.nu_factor, nu_cap=int(a.nu_cap), checkpoints=a.checkpoints, on_checkpoint=on_checkpoint)
+                  nu_factor=a.nu_factor, nu_cap=int(a.nu_cap), checkpoints=a.checkpoints, on_checkpoint=on_checkpoint,
+                  workers=a.workers)
     z = res.solution.cost
     if z < b.value:
         raise Inconsistency(f"final cost {z} below the lower bound {b.value}")
     for c in res.checkpoints:
         c["file"] = files[c["at"]]
     peak_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak_children_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss      # the largest worker, once ended
     rec = dict(dataset=a.dataset, start=dict(heuristic=hname, cost=start.cost, bins=len(start.bins)),
                bound=dict(value=b.value, recorded=zrec, seconds=round(bound_seconds, 1)),
                result=dict(cost=z, bins=len(res.solution.bins), stopped=res.stopped, rounds=res.rounds,
@@ -163,13 +169,16 @@ def main(argv=None):
                history=res.history, round_ends=res.round_ends, checkpoints=res.checkpoints, parts=res.parts,
                settings=dict(nu=a.nu, nu_factor=a.nu_factor, nu_cap=a.nu_cap, part_time_limit=a.part_time_limit,
                              time_limit=a.time_limit, checkpoints=a.checkpoints, threads=a.threads,
+                             workers=a.workers,
                              bound_rtol=a.bound_rtol, bound_sweeps=a.bound_sweeps, lengths=a.lengths,
                              intervals=a.intervals, heuristics_dir=a.heuristics_dir),
                timing=dict(read_lengths=round(read_seconds, 1), read_start=round(start_seconds, 1),
                            total=round(time.time() - started, 1)),
-               peak_memory_gb=round(peak_kb / 2 ** 20, 3), environment=environment())
+               peak_memory_gb=round(peak_kb / 2 ** 20, 3), peak_memory_workers_gb=round(peak_children_kb / 2 ** 20, 3),
+               environment=environment())
     write_json(out, rec)
-    print(f"{a.dataset}: cost {start.cost} -> {z} ({res.stopped}, {res.rounds} rounds, {len(res.parts)} parts, "
+    who = a.dataset if a.workers is None else f"{a.dataset} ({a.workers} workers)"
+    print(f"{who}: cost {start.cost} -> {z} ({res.stopped}, {res.rounds} rounds, {len(res.parts)} parts, "
           f"{rec['result']['parts_improved']} improved), bins not examined at the end {res.final_open}, "
           f"{rec['timing']['total']:.0f} s, peak memory {rec['peak_memory_gb']} GB", flush=True)
 

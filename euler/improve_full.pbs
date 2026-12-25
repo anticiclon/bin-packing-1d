@@ -1,12 +1,15 @@
 #!/bin/bash
 # Pilot of the improvement with the exact model on a complete dataset (scripts/improve_full.py), from the repository
 # root, after euler/run_heuristics.pbs (which must have saved the solutions).
-# Usage: qsub -v DATASET=DS-1 euler/improve_full.pbs
+# Usage: qsub -v DATASET=DS-1 euler/improve_full.pbs              (sequential search, 8 threads)
+#        qsub -v DATASET=DS-1,WORKERS=8 euler/improve_full.pbs    (parallel variant: 8 workers of 1 thread each)
 # Optional variables:
 #   LENGTHS      file(s) with exact block lengths (default results/$DATASET/lambda_$DATASET.csv)
 #   INTERVALS    file(s) with bounds (default results/$DATASET/intervals_$DATASET.csv)
 #   HEUR         output folder of run_heuristics.py (default results/$DATASET/heuristics)
-#   OUT          output folder (default results/$DATASET/pilot)
+#   OUT          output folder (default results/$DATASET/pilot, or results/$DATASET/pilot_parallel with WORKERS)
+#   WORKERS      number of workers of the parallel variant (default: none, the sequential search)
+#   THREADS      threads of each part (default 8, or 1 with WORKERS)
 #   TOTAL        total time limit in seconds (default 14400), CHECKPOINTS (default "3600 7200 14400")
 #   FORCE=1      to run again over an existing record
 #PBS -N pilot
@@ -19,9 +22,14 @@ cd "$PBS_O_WORKDIR"
 module load python/3.12.8 gurobi/12.0.3
 export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
 
+if [ -n "$WORKERS" ]; then
+    PAR=(--workers "$WORKERS"); THR="${THREADS:-1}"; DEFOUT="results/$DATASET/pilot_parallel"
+else
+    PAR=(); THR="${THREADS:-8}"; DEFOUT="results/$DATASET/pilot"
+fi
 python3 scripts/improve_full.py --data data --dataset "$DATASET" \
     --lengths ${LENGTHS:-results/$DATASET/lambda_$DATASET.csv} \
     --intervals ${INTERVALS:-results/$DATASET/intervals_$DATASET.csv} \
-    --heuristics-dir "${HEUR:-results/$DATASET/heuristics}" --out "${OUT:-results/$DATASET/pilot}" \
+    --heuristics-dir "${HEUR:-results/$DATASET/heuristics}" --out "${OUT:-$DEFOUT}" \
     --nu 24107 --nu-factor 2 --nu-cap 5e7 --part-time-limit 60 --time-limit "${TOTAL:-14400}" \
-    --checkpoints ${CHECKPOINTS:-3600 7200 14400} --threads 8 ${FORCE:+--force}
+    --checkpoints ${CHECKPOINTS:-3600 7200 14400} --threads "$THR" "${PAR[@]}" ${FORCE:+--force}

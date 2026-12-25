@@ -14,13 +14,21 @@ Rules (applied to the datasets given together):
      every dataset; otherwise, for each dataset where this fails, nu_D is the largest number of nonzero coefficients
      such that at least 90% of the parts of the first round with at most nu_D of them were solved to optimality, and
      nu_0 becomes the smallest nu_D;
-  4. the implementation is to be accelerated if the time outside the solver exceeds 20% of the run on some dataset.
+  4. the implementation is to be accelerated if the time outside the solver exceeds 20% of the run on some dataset
+     (for the parallel variant with k workers, 20% of k times the run: the time of the workers not spent solving).
+
+With --compare (the records of the sequential search) the runs given are those of the parallel variant (Section 8 of
+the design): it is adopted if, on each dataset where the first rule fails for the sequential search, its cost at T_p
+is lower; the first rule is then applied to its runs, and if it fails on some dataset the separate jobs and the
+combinatorial local search are compared in a further document.
 
 Writes to --out: pilot_summary.csv (one row per dataset), pilot_cost.csv (t, cost, R(t)/E(0) at every replacement),
 pilot_rho.csv (t, round, bins not examined, rho(t) after every part), pilot_decisions.txt, and, with --plot and
 matplotlib available, pilot_curves.png.
 
 Usage: python scripts/analyse_pilot.py --pilots results/DS-*/pilot/pilot_DS-*.json --out results/pilot_analysis
+       python scripts/analyse_pilot.py --pilots 'results/DS-*/pilot_parallel/pilot_DS-*.json' \
+           --compare 'results/DS-*/pilot/pilot_DS-*.json' --out results/pilot_parallel_analysis
 """
 import argparse
 import bisect
@@ -81,7 +89,8 @@ def measures(rec):
     first = [p for p in parts if p["round"] == 1]
     solver = sum(p["solve_seconds"] for p in parts)
     secs = rec["result"]["seconds"]
-    row = dict(dataset=rec["dataset"], start_heuristic=rec["start"]["heuristic"], start_cost=c0,
+    k = int(rec["settings"].get("workers") or 1)
+    row = dict(dataset=rec["dataset"], workers=k, start_heuristic=rec["start"]["heuristic"], start_cost=c0,
                start_bins=rec["start"]["bins"], z_LB=zlb, E0=e0, cost_Tp=c_tp, R_Tp_over_E0=r_tp / e0 if e0 else 0.0)
     for c in CANDIDATES:
         row[f"cost_{int(c)}"] = ck[c]["cost"] if c in ck else None
@@ -98,16 +107,42 @@ def measures(rec):
         median_part_bins=med([p["bins"] for p in parts]), median_part_nonzeros=med([p["nonzeros"] for p in parts]),
         median_solve_s=med([p["solve_seconds"] for p in parts]),
         median_build_s=med([p["build_seconds"] for p in parts]),
-        solver_share=solver / secs if secs > 0 else None, seconds=secs, peak_memory_gb=rec["peak_memory_gb"])
+        solver_share=solver / (k * secs) if secs > 0 else None, seconds=secs, peak_memory_gb=rec["peak_memory_gb"],
+        peak_memory_workers_gb=rec.get("peak_memory_workers_gb"))
     return row
 
 
-def decisions(rows):
+def rule1(rows):
+    return {r["dataset"]: r["first_round_done"] or (r["rho_Tp"] is not None and r["rho_Tp"] <= 0.1) for r in rows}
+
+
+def adoption(rows, base_rows):
+    """The parallel variant (rows) against the sequential search (base_rows): adopted if its cost at T_p is lower on
+    every dataset where the first rule fails for the sequential search. Returns (adopted, line)."""
+    par = {r["dataset"]: r for r in rows}
+    base = {r["dataset"]: r for r in base_rows}
+    sets = [d for d, v in rule1(base_rows).items() if not v]
+    missing = [d for d in sets if d not in par]
+    cmp = {d: (par[d]["cost_Tp"], base[d]["cost_Tp"]) for d in sets if d in par}
+    adopted = bool(sets) and not missing and all(a < b for a, b in cmp.values())
+    line = ("Adoption of the parallel variant (cost at T_p against the sequential search): " +
+            ", ".join(f"{d} {a} vs {b} {'lower' if a < b else 'not lower'}" for d, (a, b) in cmp.items()) +
+            (f"; no run of the variant on {', '.join(missing)}" if missing else "") +
+            (" -> adopted" if adopted else " -> not adopted: the sequential search is kept"))
+    return adopted, line
+
+
+def decisions(rows, parallel=False):
     out = []
-    ok1 = {r["dataset"]: r["first_round_done"] or (r["rho_Tp"] is not None and r["rho_Tp"] <= 0.1) for r in rows}
+    ok1 = rule1(rows)
     out.append("Rule 1 (the search suffices): " + ", ".join(f"{d} {'yes' if v else 'no'}" for d, v in ok1.items()))
-    out.append("  -> keep the method" if all(ok1.values()) else
-               "  -> specify and run the parallel variant on: " + ", ".join(d for d, v in ok1.items() if not v))
+    if all(ok1.values()):
+        out.append("  -> keep the method")
+    elif parallel:
+        out.append("  -> compare the separate jobs and the combinatorial local search in a further document "
+                   "(the variant does not suffice on: " + ", ".join(d for d, v in ok1.items() if not v) + ")")
+    else:
+        out.append("  -> specify and run the parallel variant on: " + ", ".join(d for d, v in ok1.items() if not v))
     T = None
     for c in CANDIDATES:
         vals = [r[f"R_{int(c)}_over_R_Tp"] for r in rows]
@@ -134,15 +169,20 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--pilots", nargs="+", required=True, help="pilot_<DS>.json files (or patterns)")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--compare", nargs="*", default=None,
+                    help="records of the sequential search (or patterns): the runs of --pilots are of the variant")
     ap.add_argument("--plot", action="store_true", help="draw pilot_curves.png if matplotlib is available")
     a = ap.parse_args(argv)
-    files = []
-    for pat in a.pilots:
-        found = sorted(glob.glob(pat))
-        if not found:
-            sys.exit(f"no file matches {pat}")
-        files += found
-    recs = [json.load(open(f)) for f in files]
+
+    def read(patterns):
+        files = []
+        for pat in patterns:
+            found = sorted(glob.glob(pat))
+            if not found:
+                sys.exit(f"no file matches {pat}")
+            files += found
+        return [json.load(open(f)) for f in files]
+    recs = read(a.pilots)
     os.makedirs(a.out, exist_ok=True)
     rows = [measures(r) for r in recs]
     with open(os.path.join(a.out, "pilot_summary.csv"), "w", newline="") as f:
@@ -163,7 +203,13 @@ def main(argv=None):
             for p in r["parts"]:
                 e = cost_at(r["history"], p["seconds"]) - r["bound"]["value"]
                 w.writerow([r["dataset"], p["seconds"], p["round"], p["open"], p["open_slack"] / e if e > 0 else 0.0])
-    lines = decisions(rows)
+    if a.compare is None:
+        lines = decisions(rows)
+    else:
+        adopted, line = adoption(rows, [measures(r) for r in read(a.compare)])
+        lines = [line] + decisions(rows, parallel=True)
+        if not adopted:
+            lines.append("  (the variant is not adopted: rules 2 to 4 above concern its runs only)")
     with open(os.path.join(a.out, "pilot_decisions.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))

@@ -19,7 +19,7 @@ from test_run_heuristics import make_dataset
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from analyse_pilot import decisions, measures, nu_d          # noqa: E402
+from analyse_pilot import adoption, decisions, measures, nu_d          # noqa: E402
 
 PY = sys.executable
 
@@ -162,6 +162,30 @@ def test_pilot_end_to_end(tmp_path):
     assert [x.split(" (")[0] for x in lines if x.startswith("Rule")] == ["Rule 1", "Rule 2", "Rule 3", "Rule 4"]
     assert "Rule 2 (total time limit): T = 3600 s" in lines
 
+    # the parallel variant with two workers of one thread, and its comparison with the sequential search
+    ppar = tmp_path / "pilot_parallel"
+    r = subprocess.run(base + ["--workers", "2", "--heuristics-dir", str(hdir), "--out", str(ppar), "--time-limit",
+                               "60", "--checkpoints", "0", "3600"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(ppar / "pilot_DS-1.json") as f:
+        par = json.load(f)
+    assert par["settings"]["workers"] == 2 and par["settings"]["threads"] == 1
+    assert par["start"] == rec["start"] and zlb <= par["result"]["cost"] <= rec["start"]["cost"]
+    assert par["parts"] and all(p["worker"] in (0, 1) and p["started"] <= p["seconds"] and p["keys"]
+                                for p in par["parts"])
+    for c in par["checkpoints"]:
+        sol = load_solution(ppar / c["file"], inst)
+        assert validate(inst, lengths, sol) == c["cost"] and len(sol.bins) == c["bins"]
+    assert par["peak_memory_workers_gb"] > 0
+    ana2 = tmp_path / "ana2"
+    r = subprocess.run([PY, script("analyse_pilot.py"), "--pilots", str(ppar / "pilot_DS-1.json"), "--compare",
+                        str(pdir / "pilot_DS-1.json"), "--out", str(ana2)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    lines = (ana2 / "pilot_decisions.txt").read_text().splitlines()
+    assert lines[0].startswith("Adoption of the parallel variant") and lines[0].endswith("not adopted: the "
+                                                                                          "sequential search is kept")
+    assert [x.split(" (")[0] for x in lines if x.startswith("Rule")] == ["Rule 1", "Rule 2", "Rule 3", "Rule 4"]
+
 
 def test_measures_and_rules():
     """A run that does not complete its first round: rho, the projected time of the round, the time limit, the
@@ -196,3 +220,19 @@ def test_measures_and_rules():
     rec["parts"] = [dict(p, open=60) for p in parts]       # no progress in the last hour: no estimate
     rec["result"]["final_open"] = 60
     assert math.isinf(measures(rec)["first_round_projected_s"])
+    # the parallel variant: the time of its workers, and its adoption against the sequential search
+    rec["result"]["final_open_slack"] = 7.6                # rho > 0.1: the sequential search does not suffice
+    par = dict(rec, settings=dict(time_limit=14400.0, workers=2))
+    mp = measures(par)
+    assert mp["workers"] == 2 and mp["solver_share"] == pytest.approx(10000 / (2 * 14400))
+    seq = measures(rec)
+    ok, line = adoption([dict(mp, cost_Tp=174)], [seq])
+    assert ok and line.endswith("X 174 vs 175 lower -> adopted")
+    ok, line = adoption([dict(mp, cost_Tp=175)], [seq])
+    assert not ok and "X 175 vs 175 not lower" in line
+    ok, line = adoption([dict(mp, dataset="Y")], [seq])
+    assert not ok and "no run of the variant on X" in line
+    assert decisions([mp], parallel=True)[1].startswith("  -> compare the separate jobs")
+    rec["result"]["final_open_slack"] = 7.5                # the sequential search suffices: nothing to adopt
+    ok, line = adoption([dict(mp, cost_Tp=174)], [measures(rec)])
+    assert not ok and line.endswith("not adopted: the sequential search is kept")
