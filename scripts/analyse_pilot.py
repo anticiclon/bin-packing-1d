@@ -32,6 +32,7 @@ Usage: python scripts/analyse_pilot.py --pilots results/DS-*/pilot/pilot_DS-*.js
 """
 import argparse
 import bisect
+import collections
 import csv
 import glob
 import json
@@ -104,6 +105,7 @@ def measures(rec):
         first_round_projected_s=projected, parts=len(parts), parts_first_round=len(first),
         share_optimal_by_round=";".join(f"{k}:{share[k]:.4f}" for k in rounds),
         share_optimal_first=share.get(1), nu_D_first=nu_d(first) if first else None,
+        outcomes=";".join(f"{o}:{c}" for o, c in sorted(collections.Counter(p["outcome"] for p in parts).items())),
         median_part_bins=med([p["bins"] for p in parts]), median_part_nonzeros=med([p["nonzeros"] for p in parts]),
         median_solve_s=med([p["solve_seconds"] for p in parts]),
         median_build_s=med([p["build_seconds"] for p in parts]),

@@ -281,3 +281,29 @@ def test_checkpoints():
             assert saved[ck["at"]].cost == ck["cost"] == [z for t, z in res.history if t <= ck["at"]][-1]
             between += ck["cost"] not in (sol.cost, res.solution.cost)
     assert between > 0
+
+
+def test_unproven_optimum(monkeypatch):
+    """Gurobi 12.0.3 once reported an optimal status with a bound below the cost of its (optimal) solution. The
+    outcome is then 'unproven': the solution, checked, is kept and the bound and cost are given in the message; the
+    search treats the part as any other, and such parts do not count as solved to optimality."""
+    import math
+    from bindim import milp1d
+    orig = milp1d._bound
+
+    def weak(m, gcd, cost):
+        raw, rounded = orig(m, gcd, cost)
+        return raw - 4 * gcd, rounded - 4 * gcd
+    monkeypatch.setattr(milp1d, "_bound", weak)
+    rng = random.Random(21)
+    for _ in range(8):
+        inst, bl, b, sol = case(rng, max_skus=5, max_d=5)
+        Xs = upper_X(inst, bl)
+        r = run_milp(inst, Xs, num_candidate_bins(inst, sol.cost), start=sol)
+        gcd = math.gcd(*[t.V for t in inst.bin_types])
+        assert r.outcome == "unproven" and r.bound == r.solution.cost - 4 * gcd
+        assert r.solution.cost == brute_1d(inst, Xs) and "below the cost" in r.message
+        check_1d(inst, Xs, r.solution)
+        res = improve(inst, bl, sol, bound_prices(inst, bl, b), nu=10 ** 12, tau=60, T=600)
+        assert res.parts and all(p["outcome"] == "unproven" and "below the cost" in p["message"] for p in res.parts)
+        assert res.solution.cost == r.solution.cost and res.stopped == "examined"

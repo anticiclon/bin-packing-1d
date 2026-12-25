@@ -84,7 +84,10 @@ class MILPResult:
     """Outcome of a run of model (10)-(16).
 
     outcome: 'optimal' (proved within the limits), 'time_limit' (best solution and best bound recorded),
-    'too_large' (more nonzeros than max_nnz: the model is not built) or 'failure' (any other end; see message).
+    'unproven' (the solver reported an optimal status, but the bound that it reports, rounded, is below the cost of
+    its solution, so optimality is not proved; the solution, checked like any other, is kept, and message gives both
+    values), 'too_large' (more nonzeros than max_nnz: the model is not built) or 'failure' (any other end; see
+    message).
     Costs and bounds are total bin volumes in (0.01 cm)^3. `bound` is the best lower bound proved by the solver,
     rounded up to an attainable value (the objective is an integer multiple of gcd); it equals `solution.cost`
     when the outcome is 'optimal', and it is None if the solver stopped before proving any bound (see round_bound).
@@ -405,10 +408,14 @@ def run_milp(inst: Instance, X: dict, J: dict, start: Solution1D = None, threads
             res.bound_raw, res.bound = _bound(m, gcd, start.cost)
         if m.Status == GRB.OPTIMAL:
             res.outcome = "optimal"
-            if res.solution is None or res.bound != res.solution.cost:
+            if res.solution is None or (res.bound is not None and res.bound > res.solution.cost):
                 raise RuntimeError(f"optimal status with bound {res.bound} (ObjBound * gcd = {res.bound_raw!r}) and "
                                    f"cost {None if res.solution is None else res.solution.cost} "
                                    f"(ObjVal * gcd = {res.objval_raw!r})")
+            if res.bound != res.solution.cost:                       # seen with Gurobi 12.0.3: not a proof
+                res.outcome = "unproven"
+                res.message = (f"Gurobi status OPTIMAL with bound {res.bound} (ObjBound * gcd = {res.bound_raw!r}) "
+                               f"below the cost {res.solution.cost} (ObjVal * gcd = {res.objval_raw!r})")
         elif m.Status == GRB.TIME_LIMIT and res.solution is not None:
             res.outcome = "time_limit"
         else:

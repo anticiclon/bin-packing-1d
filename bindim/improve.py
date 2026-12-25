@@ -486,7 +486,7 @@ def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.mono
                             skus=len(job["sub"].skus), items=sum(x.d for x in job["sub"].skus),
                             nonzeros=r.size.nonzeros, outcome=r.outcome, solve_seconds=round(r.solve_seconds or 0.0, 3),
                             start_cost=job["cB"], found=None, improved=False,
-                            message=r.message if r.outcome in ("failure", "too_large") else None,
+                            message=r.message if r.outcome in ("failure", "too_large", "unproven") else None,
                             build_seconds=round(job["build"], 3), worker=w, started=round(job["started"], 3),
                             keys=list(part))
                 _treat(S, job["sub"], job["Xs"], part, job["cB"], r, info, res, tend)
@@ -521,7 +521,7 @@ def improve(inst, lengths, start, prices, nu, tau, T, threads=1, clock=time.mono
         info = dict(seconds=round(tend, 3), round=res.rounds, nu=lim[0], bins=len(part), skus=len(sub.skus),
                     items=sum(s.d for s in sub.skus), nonzeros=r.size.nonzeros, outcome=r.outcome,
                     solve_seconds=round(r.solve_seconds or 0.0, 3), start_cost=cB, found=None, improved=False,
-                    message=r.message if r.outcome in ("failure", "too_large") else None,
+                    message=r.message if r.outcome in ("failure", "too_large", "unproven") else None,
                     build_seconds=round(build, 3))
         _treat(S, sub, Xs, part, cB, r, info, res, tend)
     save_due(clock() - t0, final=True)
