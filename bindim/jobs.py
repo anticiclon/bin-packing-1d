@@ -2,6 +2,7 @@
 groups, and the merge of the solutions of the jobs (Proposition 1: their union is a solution, whose cost is the sum
 of theirs)."""
 import heapq
+import json
 import math
 
 
@@ -81,3 +82,33 @@ def total_history(histories):
         elif total != out[-1][1]:
             out.append((t, total))
     return out
+
+
+def check_groups(groups, n, per_job):
+    """Raises ValueError unless `groups` is a partition of range(n) into the groups of sizes group_sizes(n, P) (in
+    some order of the sizes), P = num_jobs(n, per_job), each in increasing order."""
+    P = num_jobs(n, per_job)
+    if len(groups) != P:
+        raise ValueError(f"{len(groups)} groups, {P} expected")
+    if sorted(len(g) for g in groups) != sorted(group_sizes(n, P)):
+        raise ValueError("the groups do not have the sizes of the rule")
+    if any(list(g) != sorted(g) for g in groups) or sorted(k for g in groups for k in g) != list(range(n)):
+        raise ValueError("the groups do not form a partition of the bins")
+
+
+def write_groups(path, dataset, start, per_job, groups, source):
+    """Writes the groups with what identifies the starting solution (heuristic, cost, bins) and their source."""
+    check_groups(groups, start["bins"], per_job)
+    with open(path, "w") as f:
+        json.dump(dict(dataset=dataset, start=start, bins_per_job=per_job, source=source, groups=groups), f)
+
+
+def read_groups(path, dataset, start, per_job):
+    """The groups of the file `path`, checked against the dataset, the starting solution and the bins per job."""
+    with open(path) as f:
+        g = json.load(f)
+    if g["dataset"] != dataset or g["start"] != start or g["bins_per_job"] != per_job:
+        raise ValueError(f"{path} was made for {g['dataset']}, start {g['start']} and {g['bins_per_job']} bins per "
+                         f"job, not for {dataset}, start {start} and {per_job}")
+    check_groups(g["groups"], start["bins"], per_job)
+    return g["groups"]

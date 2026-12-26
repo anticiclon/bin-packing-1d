@@ -6,6 +6,8 @@
 #        qsub -v DATASET=DS-2,CANDIDATE=A -J 0-4 euler/improve_jobs.pbs    (-J 0-4 on DS-2, 0-7 on DS-3, 0-19 on DS-4)
 #        qsub -v DATASET=DS-2,CANDIDATE=A,INDEX=3 euler/improve_jobs.pbs   (one job of A alone)
 # On DS-1 (12,317 bins: one job) A is the same method as V and C as B, so only V and B are run there.
+# A and C read their groups from GROUPS (default results/$DATASET/third/groups_$DATASET.json), written once before by
+# scripts/write_groups.py, so that all their jobs use the same groups.
 # Output in results/$DATASET/third/$CANDIDATE; when all the jobs of a candidate have ended, merge them with
 # scripts/merge_jobs.py (README).
 # Optional variables: LENGTHS, INTERVALS, HEUR (as in improve_full.pbs), FORCE=1 to run a job again.
@@ -20,16 +22,16 @@ module load python/3.12.8 gurobi/12.0.3
 export GRB_LICENSE_FILE=/modules/apps/gurobi/gurobi1203/linux64/gurobi.lic
 
 case "$CANDIDATE" in
-    V) N=1000000000; LS=() ;;
-    A) N=20000; LS=() ;;
-    B) N=1000000000; LS=(--local-search) ;;
-    C) N=20000; LS=(--local-search) ;;
+    V) N=1000000000; LS=(); GF=() ;;
+    A) N=20000; LS=(); GF=(--groups-file "${GROUPS:-results/$DATASET/third/groups_$DATASET.json}") ;;
+    B) N=1000000000; LS=(--local-search); GF=() ;;
+    C) N=20000; LS=(--local-search); GF=(--groups-file "${GROUPS:-results/$DATASET/third/groups_$DATASET.json}") ;;
     *) echo "CANDIDATE must be V, A, B or C"; exit 1 ;;
 esac
 python3 scripts/improve_jobs.py --data data --dataset "$DATASET" \
     --lengths ${LENGTHS:-results/$DATASET/lambda_$DATASET.csv} \
     --intervals ${INTERVALS:-results/$DATASET/intervals_$DATASET.csv} \
     --heuristics-dir "${HEUR:-results/$DATASET/heuristics}" --out "results/$DATASET/third/$CANDIDATE" \
-    --bins-per-job "$N" --index "${PBS_ARRAY_INDEX:-${INDEX:-0}}" "${LS[@]}" \
+    --bins-per-job "$N" --index "${PBS_ARRAY_INDEX:-${INDEX:-0}}" "${LS[@]}" "${GF[@]}" \
     --nu 21246 --nu-factor 2 --nu-cap 5e7 --part-time-limit 60 --time-limit 14400 --checkpoints 3600 7200 14400 \
     --workers 8 --threads 1 --ls-time-limit 3600 --ls-partners 50 ${FORCE:+--force}

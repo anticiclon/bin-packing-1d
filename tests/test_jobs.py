@@ -14,7 +14,7 @@ import pytest
 
 from bindim.data import load_instance
 from bindim.heuristics import validate
-from bindim.jobs import form_groups, group_sizes, num_jobs, total_history
+from bindim.jobs import check_groups, form_groups, group_sizes, num_jobs, read_groups, total_history, write_groups
 from bindim.lengths import BlockLengths, read_rows
 from bindim.milp1d import Solution1D
 from test_run_heuristics import make_dataset
@@ -63,6 +63,20 @@ def test_groups():
         assert sorted(k for x in g for k in x) == list(range(n)) and len(g) == num_jobs(n, N)
 
 
+def test_groups_file(tmp_path):
+    start = dict(heuristic="h", cost=10, bins=5)
+    g = [[0, 2, 4], [1, 3]]
+    write_groups(tmp_path / "g.json", "D", start, 3, g, "test")
+    assert read_groups(tmp_path / "g.json", "D", start, 3) == g
+    for args in (("E", start, 3), ("D", dict(start, cost=11), 3), ("D", start, 2)):
+        with pytest.raises(ValueError):
+            read_groups(tmp_path / "g.json", *args)
+    for bad in ([[0, 2, 4]], [[0, 2, 4], [1, 1]], [[0, 1], [2, 3, 4]] + [[]], [[4, 2, 0], [1, 3]]):
+        with pytest.raises(ValueError):
+            check_groups(bad, 5, 3)
+    check_groups([[1, 3], [0, 2, 4]], 5, 3)
+
+
 def test_total_history():
     h = total_history([[(0.0, 10), (2.0, 8), (5.0, 7)], [(0.0, 5), (2.0, 4), (3.0, 3)], [(0.0, 1)]])
     assert h == [(0.0, 16), (2.0, 13), (3.0, 12), (5.0, 11)]
@@ -92,11 +106,27 @@ def test_candidates_end_to_end(tmp_path):
     root = tmp_path / "results"
     n_start = None
     configs = dict(V=(10 ** 9, False), A=(2, False), B=(10 ** 9, True), C=(2, True))
+    gfile = root / "DS-1" / "third" / "groups_DS-1.json"
+    r = subprocess.run([PY, script("write_groups.py"), "--data", str(data), "--dataset", "DS-1", *files,
+                        "--heuristics-dir", str(hdir), "--bins-per-job", "2", "--out", str(gfile)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
     for x, (N, ls) in configs.items():
         jdir = root / "DS-1" / "third" / x
         base = [PY, script("improve_jobs.py"), "--data", str(data), "--dataset", "DS-1", *files, "--heuristics-dir",
                 str(hdir), "--out", str(jdir), "--bins-per-job", str(N), "--workers", "2", "--threads", "1",
                 "--time-limit", "20", "--checkpoints", "0", "5", "20"] + (["--local-search"] if ls else [])
+        if x in "AC":
+            r = subprocess.run(base + ["--index", "0"], capture_output=True, text=True)
+            assert r.returncode != 0 and "--groups-file" in r.stderr          # several jobs need the groups file
+            bad = tmp_path / "bad.json"
+            r = subprocess.run([PY, script("write_groups.py"), "--data", str(data), "--dataset", "DS-1", *files,
+                                "--heuristics-dir", str(hdir), "--bins-per-job", "3", "--out", str(bad), "--force"],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            r = subprocess.run(base + ["--index", "0", "--groups-file", str(bad)], capture_output=True, text=True)
+            assert r.returncode != 0 and "bins per job" in r.stderr            # made for another N
+            base += ["--groups-file", str(gfile)]
         i = 0
         while True:
             r = subprocess.run(base + ["--index", str(i)], capture_output=True, text=True)
@@ -119,6 +149,15 @@ def test_candidates_end_to_end(tmp_path):
             assert costs[0] == j["group"]["cost"] and all(a > b for a, b in zip(costs, costs[1:]))
             if ls:
                 assert j["local_search"]["cost_start"] == j["group"]["cost"] and j["history"][0] == [0.0, costs[0]]
+        if x in "AC":
+            with open(gfile) as f:
+                assert [j["group"]["indices"] for j in map(json.load, (open(jdir / f"job_DS-1_{k:03d}.json")
+                                                                        for k in range(P)))] == json.load(f)["groups"]
+            g2 = tmp_path / f"groups_{x}.json"
+            r = subprocess.run([PY, script("write_groups.py"), "--dataset", "DS-1", "--from-jobs", str(jdir), "--out",
+                                str(g2)], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            assert json.load(open(g2))["groups"] == json.load(open(gfile))["groups"]
         mdir = jdir / "merged"
         cmd = [PY, script("merge_jobs.py"), "--data", str(data), "--dataset", "DS-1", *files, "--heuristics-dir",
                str(hdir), "--jobs-dir", str(jdir), "--out-dir", str(mdir)]

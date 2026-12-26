@@ -2,7 +2,9 @@
 """One job of a candidate of the third pilot (design of the third pilot, Sections 2 to 4).
 
 The starting solution is the cheapest of the thirty-six heuristic solutions (as in improve_full.py). Its bins are
-divided into P = ceil(n / --bins-per-job) groups (bindim/jobs.py; P = 1 when --bins-per-job >= n), and job --index
+divided into P = ceil(n / --bins-per-job) groups (bindim/jobs.py; P = 1 when --bins-per-job >= n); when P > 1 they are
+read from --groups-file, written once by scripts/write_groups.py, so that every job uses the same groups (computed in
+each job, they could differ with the rounding of the prices on different nodes). Job --index
 improves the instance I(G_i) of its group: with --local-search, first the local search of bindim/localsearch.py (at
 most --ls-time-limit seconds and --ls-partners partners per bin), then the parallel variant of the improvement with
 --workers workers of --threads threads, for the time left until --time-limit. The time of the job is measured from the
@@ -37,7 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bindim.block import Inconsistency                                         # noqa: E402
 from bindim.data import fits_some_bin, load_instance                           # noqa: E402
 from bindim.improve import bound_prices, improve, part_instance                # noqa: E402
-from bindim.jobs import form_groups                                            # noqa: E402
+from bindim.jobs import num_jobs, read_groups                                  # noqa: E402
 from bindim.lengths import LOWER, UPPER, BlockLengths, XView, read_rows        # noqa: E402
 from bindim.localsearch import LocalSearch                                     # noqa: E402
 from bindim.lower_bound import lower_bound                                     # noqa: E402
@@ -62,6 +64,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--bins-per-job", type=int, default=20000, help="N: P = ceil(n / N) jobs")
     ap.add_argument("--index", type=int, required=True, help="the job, 0..P-1")
+    ap.add_argument("--groups-file", help="the groups (scripts/write_groups.py); required when P > 1")
     ap.add_argument("--local-search", action="store_true")
     ap.add_argument("--ls-time-limit", type=float, default=3600.0)
     ap.add_argument("--ls-partners", type=int, default=50)
@@ -99,7 +102,13 @@ def main(argv=None):
     if abs(b.value - zrec) > 1e-9 * abs(zrec):
         raise Inconsistency(f"bound {b.value!r} differs from the recorded value {zrec!r}")
     prices = bound_prices(inst, lengths, b)
-    groups = form_groups(start.bins, slacks(inst, start.bins, prices), a.bins_per_job)
+    ident = dict(heuristic=hname, cost=start.cost, bins=len(start.bins))
+    if num_jobs(len(start.bins), a.bins_per_job) == 1:
+        groups = [list(range(len(start.bins)))]
+    elif a.groups_file:                    # the same groups for every job, whatever the rounding of its prices
+        groups = read_groups(a.groups_file, a.dataset, ident, a.bins_per_job)
+    else:
+        sys.exit("several jobs: give the groups with --groups-file (scripts/write_groups.py)")
     P = len(groups)
     if not 0 <= a.index < P:
         sys.exit(f"--index {a.index}: there are {P} jobs")
@@ -161,7 +170,8 @@ def main(argv=None):
     peak_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_children_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     rec = dict(dataset=a.dataset,
-               candidate=dict(bins_per_job=a.bins_per_job, jobs=P, index=a.index, local_search=a.local_search),
+               candidate=dict(bins_per_job=a.bins_per_job, jobs=P, index=a.index, local_search=a.local_search,
+                              groups_file=a.groups_file),
                start=dict(heuristic=hname, cost=start.cost, bins=len(start.bins)),
                bound=dict(value=b.value, recorded=zrec, seconds=round(bound_seconds, 1)),
                group=dict(indices=G, bins=len(G), skus=len(sub.skus), items=sum(s.d for s in sub.skus),

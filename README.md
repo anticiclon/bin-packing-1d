@@ -34,6 +34,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/check3d_solutions.py` | three-dimensional check of 20 random bins of each saved solution of a complete dataset, and its summary | pilot, Section 3 |
 | `scripts/analyse_pilot.py` | measurements and decision rules of the pilot on the complete datasets, and the adoption of the parallel variant | pilot, Sections 4 and 8 |
 | `scripts/improve_jobs.py` | one job of a candidate of the third pilot (local search, then the parallel variant) | third pilot, Sections 2–4 |
+| `scripts/write_groups.py` | the groups of the separate jobs, written once for all the jobs of a candidate | third pilot, Section 2 |
 | `scripts/merge_jobs.py` | merge of the jobs of a candidate, with the check of the solutions of the whole dataset | third pilot, Sections 2 and 4 |
 | `scripts/decide_candidates.py` | decision rule of the third pilot over the four candidates and datasets | third pilot, Section 4 |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
@@ -129,9 +130,11 @@ The third pilot (document *Separate jobs and a combinatorial local search for th
 datasets*) compares four candidates on the four datasets, all from the cheapest heuristic solution and with the
 parallel variant (8 workers of one thread, nu_0 = 21,246, tau = 60 s, T = 4 h): V, the variant alone; A, separate
 jobs of N = 20,000 bins; B, the local search for at most 1 h and then the variant; C, separate jobs with the local
-search in each. `scripts/improve_jobs.py` divides the bins of the starting solution into P = ceil(n / N) groups
-(`bindim/jobs.py`: each grown from the bin of largest slack through the bins that share its SKUs) and improves one
-of them; `scripts/merge_jobs.py` joins the solutions of the P jobs at each checkpoint (Proposition 1 of the design:
+search in each. `scripts/write_groups.py` divides the bins of the starting solution into P = ceil(n / N) groups once
+(`bindim/jobs.py`: each grown from the bin of largest slack through the bins that share its SKUs), or takes the groups
+of the jobs of another candidate (`--from-jobs`); computed in each job, the groups could differ between nodes, since
+the prices that order the bins by slack can differ in their last bits. `scripts/improve_jobs.py` improves one group,
+read from that file (`--groups-file`, required when P > 1); `scripts/merge_jobs.py` joins the solutions of the P jobs at each checkpoint (Proposition 1 of the design:
 their union is a solution), checks them as solutions of the whole dataset and writes the record of the candidate;
 `scripts/decide_candidates.py` applies the decision rule: the candidate with the lowest cost at T on every dataset
 or, if there is none, the one with the largest mean of R(T)/E(0). On DS-1 (one job of 20,000 bins) A is V and C is
@@ -139,6 +142,9 @@ B, and only V and B are run.
 
 ```bash
 qsub -v DATASET=DS-2,CANDIDATE=V euler/improve_jobs.pbs            # and B; for DS-1 to DS-4
+python3 scripts/write_groups.py --data data --dataset DS-2 --lengths results/DS-2/lambda_DS-2.csv \
+    --intervals results/DS-2/intervals_DS-2.csv --heuristics-dir results/DS-2/heuristics \
+    --out results/DS-2/third/groups_DS-2.json
 qsub -v DATASET=DS-2,CANDIDATE=A -J 0-4 euler/improve_jobs.pbs     # and C; -J 0-7 on DS-3, 0-19 on DS-4
 python3 scripts/merge_jobs.py --data data --dataset DS-2 --lengths results/DS-2/lambda_DS-2.csv \
     --intervals results/DS-2/intervals_DS-2.csv --heuristics-dir results/DS-2/heuristics \
