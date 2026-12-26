@@ -171,6 +171,15 @@ def test_candidates_end_to_end(tmp_path):
             assert validate(inst, lengths, sol) == c["cost"] and len(sol.bins) == c["bins"]
         assert cand["history"][0] == [0.0, cand["start"]["cost"]]
         assert cand["history"][-1][1] == cand["checkpoints"][-1]["cost"]
+        if P > 1:                       # a job that formed its group itself (no groups file) merges with the others
+            path = jdir / "job_DS-1_000.json"
+            keep = path.read_text()
+            j = json.loads(keep)
+            del j["candidate"]["groups_file"]
+            path.write_text(json.dumps(j))
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            path.write_text(keep)
         if P > 1:                                       # a missing job stops the merge
             shutil.move(str(jdir / "job_DS-1_001.json"), str(tmp_path / "away.json"))
             r = subprocess.run(cmd, capture_output=True, text=True)

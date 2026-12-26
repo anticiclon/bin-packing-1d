@@ -3,9 +3,10 @@
 
 Reads the records job_<DS>_*.json of --jobs-dir (scripts/improve_jobs.py) and checks that they are the P jobs of one
 candidate on one dataset: the same settings and starting solution, the indices 0..P-1, and groups that form a
-partition of the bins of the starting solution, each with the cost of its bins. At each checkpoint the solutions of
-the jobs are joined (Proposition 1), and the union must pass the independent check of Definition 4.4 for the whole
-dataset and cost the sum of the costs of the jobs.
+partition of the bins of the starting solution, each with the cost of its bins (whether a job read its group from a
+groups file or formed it itself does not matter once the groups form that partition). At each checkpoint the
+solutions of the jobs are joined (Proposition 1), and the union must pass the independent check of Definition 4.4
+for the whole dataset and cost the sum of the costs of the jobs.
 
 Output in --out-dir:
   solution_<DS>_<c>s.json   the solution of the candidate at each checkpoint c
@@ -91,8 +92,8 @@ def main(argv=None):
             sys.exit(f"a record of {r['dataset']} in the jobs of {a.dataset}")
         for key in SAME:
             x, y = dict(r[key]), dict(r0[key])
-            x.pop("index", None), y.pop("index", None)
-            x.pop("seconds", None), y.pop("seconds", None)
+            for f in ("index", "seconds", "groups_file"):          # where the groups came from is checked below:
+                x.pop(f, None), y.pop(f, None)                    # they must form a partition of the start
             if x != y:
                 sys.exit(f"the jobs differ in {key}: {x} and {y}")
         if any(r["settings"][k] != r0["settings"][k] for k in SETTINGS):
@@ -137,7 +138,9 @@ def main(argv=None):
         checkpoints.append(dict(at=c, cost=cost, bins=len(bins), file=name))
         print(f"{a.dataset} at {c:.0f} s: cost {cost}, {len(bins)} bins (checked)", flush=True)
     jobs = [job_summary(r) for r in recs]
-    rec = dict(dataset=a.dataset, candidate=dict(r0["candidate"], index=None), start=r0["start"], bound=r0["bound"],
+    cand = dict(r0["candidate"], index=None)
+    cand["groups_file"] = sorted({str(r["candidate"].get("groups_file")) for r in recs})
+    rec = dict(dataset=a.dataset, candidate=cand, start=r0["start"], bound=r0["bound"],
                settings={k: r0["settings"][k] for k in SETTINGS}, checkpoints=checkpoints,
                history=total_history([r["history"] for r in recs]),
                node_hours=round(sum(j["seconds"] for j in jobs) / 3600, 2), jobs=jobs)
