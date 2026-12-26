@@ -15,6 +15,8 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `bindim/heuristics.py` | the thirty-six constructive heuristics (Algorithm 2), with group sizes chosen at placement, and their independent check | heuristics, Section 3 |
 | `bindim/lower_bound.py` | lower bound from two-resource prices, scaled by the largest pattern price | heuristics, Section 4 |
 | `bindim/improve.py` | improvement with the exact model (Algorithm 3): parts grown by slack, model (10)–(16) on each part; its parallel variant | heuristics, Section 5; pilot, Section 8 |
+| `bindim/localsearch.py` | combinatorial local search: emptying a bin and merging two bins | third pilot, Section 3 |
+| `bindim/jobs.py` | groups of bins of the separate jobs, and the history of their union | third pilot, Section 2 |
 | `bindim/check3d.py` | three-dimensional check of a bin built with the upper block lengths: a packing of length at most X^+ found again for each group | heuristics, Section 2 |
 | `tests/` | test suite and independent oracles (`oracles.py`) | |
 | `scripts/run_algorithm1.py` | Algorithm 1 on a chunk of the item types of a dataset | |
@@ -31,6 +33,9 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `scripts/improve_full.py` | improvement with the exact model on a complete dataset, from the cheapest heuristic solution | pilot, Section 3 |
 | `scripts/check3d_solutions.py` | three-dimensional check of 20 random bins of each saved solution of a complete dataset, and its summary | pilot, Section 3 |
 | `scripts/analyse_pilot.py` | measurements and decision rules of the pilot on the complete datasets, and the adoption of the parallel variant | pilot, Sections 4 and 8 |
+| `scripts/improve_jobs.py` | one job of a candidate of the third pilot (local search, then the parallel variant) | third pilot, Sections 2–4 |
+| `scripts/merge_jobs.py` | merge of the jobs of a candidate, with the check of the solutions of the whole dataset | third pilot, Sections 2 and 4 |
+| `scripts/decide_candidates.py` | decision rule of the third pilot over the four candidates and datasets | third pilot, Section 4 |
 | `euler/run_algorithm1.pbs` | array job for Euler (PBS Pro) | |
 | `euler/run_heuristics.pbs` | job for `run_heuristics.py` on Euler | |
 | `euler/check_variants.pbs` | job for `check_variants.py` on Euler | |
@@ -40,6 +45,7 @@ the one-dimensional problem and its MILP formulation, and the reconstruction of 
 | `euler/improve_small.pbs` | array job for `improve_small.py` on Euler, one subjob per small instance | |
 | `euler/improve_full.pbs` | job for `improve_full.py` on Euler | |
 | `euler/check3d_solutions.pbs` | array job for `check3d_solutions.py` on Euler, one subjob per solution file | |
+| `euler/improve_jobs.pbs` | job or array job for `improve_jobs.py` on Euler, one subjob per job of a candidate | |
 
 A bin type has a length `L` along its front opening (axis X), a depth `W` (axis Y) and a height `H` (axis Z).
 In the code and in the result files, `W` is the depth, written D in the paper, so the cross-sections are
@@ -117,6 +123,28 @@ qsub -v DATASET=DS-1,WORKERS=8 euler/improve_full.pbs              # second pilo
 qsub -v DATASET=DS-1,WHICH=pilot_parallel -J 0-2 euler/check3d_solutions.pbs
 python3 scripts/analyse_pilot.py --pilots 'results/DS-*/pilot_parallel/pilot_DS-*.json' \
     --compare 'results/DS-*/pilot/pilot_DS-*.json' --out results/pilot_parallel_analysis
+```
+
+The third pilot (document *Separate jobs and a combinatorial local search for the improvement on the complete
+datasets*) compares four candidates on the four datasets, all from the cheapest heuristic solution and with the
+parallel variant (8 workers of one thread, nu_0 = 21,246, tau = 60 s, T = 4 h): V, the variant alone; A, separate
+jobs of N = 20,000 bins; B, the local search for at most 1 h and then the variant; C, separate jobs with the local
+search in each. `scripts/improve_jobs.py` divides the bins of the starting solution into P = ceil(n / N) groups
+(`bindim/jobs.py`: each grown from the bin of largest slack through the bins that share its SKUs) and improves one
+of them; `scripts/merge_jobs.py` joins the solutions of the P jobs at each checkpoint (Proposition 1 of the design:
+their union is a solution), checks them as solutions of the whole dataset and writes the record of the candidate;
+`scripts/decide_candidates.py` applies the decision rule: the candidate with the lowest cost at T on every dataset
+or, if there is none, the one with the largest mean of R(T)/E(0). On DS-1 (one job of 20,000 bins) A is V and C is
+B, and only V and B are run.
+
+```bash
+qsub -v DATASET=DS-2,CANDIDATE=V euler/improve_jobs.pbs            # and B; for DS-1 to DS-4
+qsub -v DATASET=DS-2,CANDIDATE=A -J 0-4 euler/improve_jobs.pbs     # and C; -J 0-7 on DS-3, 0-19 on DS-4
+python3 scripts/merge_jobs.py --data data --dataset DS-2 --lengths results/DS-2/lambda_DS-2.csv \
+    --intervals results/DS-2/intervals_DS-2.csv --heuristics-dir results/DS-2/heuristics \
+    --jobs-dir results/DS-2/third/A --out-dir results/DS-2/third/A/merged
+qsub -v DATASET=DS-2,WHICH=third/A/merged -J 0-2 euler/check3d_solutions.pbs
+python3 scripts/decide_candidates.py --root results --out results/third_analysis
 ```
 
 ## Experiments on small instances
